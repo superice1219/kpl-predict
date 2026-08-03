@@ -96,6 +96,23 @@ class Match录入工具:
     def save_data(self):
         with open(self.current_file, 'w', encoding='utf-8') as f:
             json.dump(self.data, f, ensure_ascii=False, indent=2)
+        self._auto_git_commit()
+
+    def _auto_git_commit(self):
+        """保存数据后自动提交git（静默，失败不影响使用）"""
+        try:
+            import subprocess
+            fname = self.current_file.name if self.current_file else "数据"
+            subprocess.run(
+                ["git", "add", "-A"],
+                capture_output=True, cwd=str(PROJECT_DIR), timeout=10
+            )
+            subprocess.run(
+                ["git", "commit", "-m", f"更新赛程数据: {fname}"],
+                capture_output=True, cwd=str(PROJECT_DIR), timeout=10
+            )
+        except Exception:
+            pass  # git不可用时静默跳过
 
     # ===== 从API同步赛程 =====
     def sync_schedule(self):

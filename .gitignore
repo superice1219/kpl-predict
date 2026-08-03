@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# 数据快照（分析增量检测用，不入库）
+数据/.分析快照.json
+
+# 报告
+报告/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 临时文件
+*.tmp

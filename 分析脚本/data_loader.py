@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""
+KPL数据分析工具 - 基于JSON数据的标准接口
+"""
+
+import json
+from pathlib import Path
+from typing import Dict, List, Any, Optional
+
+class KPLDataLoader:
+    """KPL数据加载器"""
+
+    def __init__(self, data_dir: str = "数据"):
+        self.data_dir = Path(data_dir)
+        self.current_data = None
+
+    def load_latest(self) -> Dict[str, Any]:
+        """加载最新的赛事数据"""
+        json_files = list(self.data_dir.glob("*.json"))
+        if not json_files:
+            raise FileNotFoundError(f"在 {self.data_dir} 目录中未找到JSON数据文件")
+
+        # 按修改时间排序，获取最新的文件
+        latest_file = max(json_files, key=lambda f: f.stat().st_mtime)
+        return self.load(latest_file)
+
+    def load(self, filepath: Any) -> Dict[str, Any]:
+        """加载指定的JSON数据文件"""
+        with open(filepath, 'r', encoding='utf-8') as f:
+            self.current_data = json.load(f)
+        return self.current_data
+
+    def get_group_teams(self, group: str) -> List[str]:
+        """获取指定组别的队伍名单"""
+        if not self.current_data:
+            raise ValueError("请先加载数据")
+        return self.current_data.get(group, {}).get('队伍', [])
+
+    def get_team_group(self, team_name: str) -> Optional[str]:
+        """获取指定战队的组别"""
+        if not self.current_data:
+            raise ValueError("请先加载数据")
+        for group in ['S组', 'A组', 'B组']:
+            if team_name in self.current_data[group]['队伍']:
+                return group
+        return None
+
+    def get_remaining_matches(self) -> List[Dict[str, Any]]:
+        """获取剩余赛程"""
+        if not self.current_data:
+            raise ValueError("请先加载数据")
+        return self.current_data.get('剩余赛程', [])
+
+    def get_match_history(self) -> List[Dict[str, Any]]:
+        """获取历史比赛结果"""
+        if not self.current_data:
+            raise ValueError("请先加载数据")
+        return self.current_data.get('历史比赛结果', [])
+
+    def get_rules(self) -> Dict[str, Any]:
+        """获取赛制规则"""
+        if not self.current_data:
+            raise ValueError("请先加载数据")
+        return self.current_data.get('赛制说明', {})
+
+    # ====== 从比赛结果自动计算积分榜 ======
+    def compute_standings(self) -> Dict[str, List[Dict[str, Any]]]:
+        """
+        从历史比赛结果自动计算各组积分、净胜分、排名。
+        不依赖JSON中手填的积分字段，保证数据一致性。
+        排序规则: 积分 → 净胜分 → 胜负关系(两两)
+        """
+        if not self.current_data:
+            raise ValueError("请先加载数据")
+
+        groups = [g for g in ['S组', 'A组', 'B组'] if g in self.current_data and '队伍' in self.current_data[g]]
+
+        # 1. 队伍→组别映射（来自各组队伍列表，不依赖比赛的组别标签）
+        team_group = {}
+        for g in groups:
+            for name in self.current_data[g]['队伍']:
+                team_group[name] = g
+
+        # 初始化
+        stats = {}   # {战队: {胜, 负, 净胜分, 积分}}
+        h2h = {}     # {(组别, 胜者, 负者): 次数}
+        for g in groups:
+            for name in self.current_data[g]['队伍']:
+                stats[name] = {'胜': 0, '负': 0, '净胜分': 0, '积分': 0}
+
+        # 2. 计算战绩 + 记录胜负关系
+
+        for m in self.current_data['历史比赛结果']:
+            home, away = m['队伍1'], m['队伍2']
+            g_h = team_group.get(home)
+            g_a = team_group.get(away)
+            if not g_h or not g_a or g_h != g_a:
+                continue  # 跳过跨组比赛
+
+            scores = m['比分'].split(':')
+            hs, as_ = int(scores[0]), int(scores[1])
+            group = g_h
+
+            for team in [home, away]:
+                if team not in stats:
+                    stats[team] = {'胜': 0, '负': 0, '净胜分': 0, '积分': 0}
+
+            if hs > as_:
+                winner, loser = home, away
+            else:
+                winner, loser = away, home
+
+            stats[winner]['胜'] += 1
+            stats[winner]['积分'] += 1
+            stats[loser]['负'] += 1
+            stats[home]['净胜分'] += hs - as_
+            stats[away]['净胜分'] += as_ - hs
+
+            h2h[(group, winner, loser)] = h2h.get((group, winner, loser), 0) + 1
+
+        # 3. 各组排序：积分 → 净胜分 → 胜负关系
+        result = {}
+        for g in groups:
+            team_names = list(self.current_data[g]['队伍'])
+            # 基本排序
+            team_names.sort(key=lambda n: (-stats[n]['积分'], -stats[n]['净胜分']))
+
+            # 处理并列：两两胜负关系
+            ranked = []
+            i = 0
+            while i < len(team_names):
+                j = i + 1
+                while j < len(team_names) \
+                      and stats[team_names[j]]['积分'] == stats[team_names[i]]['积分'] \
+                      and stats[team_names[j]]['净胜分'] == stats[team_names[i]]['净胜分']:
+                    j += 1
+
+                block = team_names[i:j]
+                if len(block) == 2:
+                    a, b = block
+                    a_wins = h2h.get((g, a, b), 0)
+                    b_wins = h2h.get((g, b, a), 0)
+                    if b_wins > a_wins:
+                        block = [b, a]
+                elif len(block) > 2:
+                    # 多人并列：按组内战绩 → 净胜分
+                    within = {n: 0 for n in block}
+                    for a in block:
+                        for b in block:
+                            if a != b:
+                                within[a] += h2h.get((g, a, b), 0)
+                    # JSON中的队伍顺序作为3+人并列的最终tiebreaker
+                    order = {name: i for i, name in enumerate(self.current_data[g]['队伍'])}
+                    block.sort(key=lambda n: (-within[n], -stats[n]['净胜分'], order.get(n, 99)))
+
+                ranked.extend(block)
+                i = j
+
+            # 构建输出格式
+            result[g] = []
+            for rank, name in enumerate(ranked, 1):
+                s = stats[name]
+                result[g].append({
+                    '排名': rank,
+                    '战队': name,
+                    '胜': s['胜'],
+                    '负': s['负'],
+                    '净胜分': s['净胜分'],
+                    '积分': s['积分'],
+                })
+
+        return result
+
+    def get_computed_standings(self, group: str) -> List[Dict[str, Any]]:
+        """获取计算后的指定组别积分榜"""
+        standings = self.compute_standings()
+        return standings[group]
+
+    def compute_elo_ratings(self, initial_elo: Dict[str, float] = None) -> Dict[str, float]:
+        """
+        从比赛历史逐场更新ELO评分。
+        爆冷时K值更大，ELO变动更多。
+        initial_elo: 继承上一阶段的ELO（跨阶段使用）
+        """
+        if not self.current_data:
+            raise ValueError("请先加载数据")
+
+        groups = [g for g in ['S组', 'A组', 'B组'] if g in self.current_data and '队伍' in self.current_data[g]]
+        team_group = {}
+        for g in groups:
+            for name in self.current_data[g]['队伍']:
+                team_group[name] = g
+
+        group_bonus = {'S组': 100, 'A组': 0, 'B组': -100}
+        if initial_elo:
+            elo = {}
+            for g in groups:
+                for name in self.current_data[g]['队伍']:
+                    elo[name] = initial_elo.get(name, 1500 + group_bonus.get(g, 0))
+        else:
+            elo = {name: 1500 + group_bonus.get(g, 0)
+                   for g in groups for name in self.current_data[g]['队伍']}
+
+        matches = sorted(self.current_data.get('历史比赛结果', []),
+                         key=lambda m: m.get('日期', ''))
+
+        # 记录初始ELO（赛前基准）
+        pre_elo = dict(elo)
+
+        matches = sorted(self.current_data.get('历史比赛结果', []),
+                         key=lambda m: m.get('日期', ''))
+
+        for m in matches:
+            t1, t2 = m.get('队伍1', ''), m.get('队伍2', '')
+            if t1 not in elo or t2 not in elo:
+                continue
+
+            scores = m['比分'].split(':')
+            s1, s2 = int(scores[0]), int(scores[1])
+            if s1 == s2:
+                continue
+
+            winner = t1 if s1 > s2 else t2
+            loser = t2 if s1 > s2 else t1
+
+            # 比分差距
+            margin = abs(s1 - s2)
+            margin_mult = {3: 1.5, 2: 1.0, 1: 0.6}.get(margin, 1.0)
+
+            e_winner = 1 / (1 + 10 ** ((elo[loser] - elo[winner]) / 400))
+            upset = abs(1.0 - e_winner)
+            K = 32 * (1 + upset * 2) * margin_mult
+
+            elo[winner] += K * (1.0 - e_winner)
+            elo[loser] -= K * (1.0 - e_winner)
+
+        return elo
+
+    def get_h2h_records(self) -> Dict[str, Dict]:
+        """获取各组的胜负关系记录"""
+        if not self.current_data:
+            raise ValueError("请先加载数据")
+
+        groups = [g for g in ['S组', 'A组', 'B组'] if g in self.current_data and '队伍' in self.current_data[g]]
+        team_group = {}
+        for g in groups:
+            for name in self.current_data[g]['队伍']:
+                team_group[name] = g
+
+        h2h = {g: {} for g in groups}
+        for m in self.current_data['历史比赛结果']:
+            home, away = m['队伍1'], m['队伍2']
+            g_h = team_group.get(home)
+            g_a = team_group.get(away)
+            if not g_h or not g_a or g_h != g_a:
+                continue
+            scores = m['比分'].split(':')
+            hs, as_ = int(scores[0]), int(scores[1])
+            if hs > as_:
+                h2h[g_h][(home, away)] = h2h[g_h].get((home, away), 0) + 1
+            else:
+                h2h[g_a][(away, home)] = h2h[g_a].get((away, home), 0) + 1
+
+        return h2h
+
+    def print_group_standings(self, group: str):
+        """打印指定组别的积分榜（自动计算）"""
+        standings = self.compute_standings()[group]
+
+        print(f"\n{group} 积分榜：")
+        print(f"{'排名':<6} {'战队':<18} {'战绩':<10} {'胜率':<10} {'净胜分':<10} {'积分':<8}")
+        print('-' * 62)
+
+        for team in standings:
+            total = team['胜'] + team['负']
+            win_rate = team['胜'] / total if total > 0 else 0
+            print(f"#{team['排名']:<5} {team['战队']:<18} {team['胜']}W-{team['负']}L{'':<4} "
+                  f"{win_rate*100:.1f}%{'':<5} {team['净胜分']:<+10} {team['积分']}")
+
+    def print_all_standings(self):
+        """打印所有组别的积分榜"""
+        for group in ['S组', 'A组', 'B组']:
+            self.print_group_standings(group)
+
+    def print_remaining_matches(self):
+        """打印剩余赛程"""
+        matches = self.get_remaining_matches()
+
+        print(f"\n剩余赛程：")
+        print(f"{'日期':<12} {'时间':<8} {'组别':<8} {'主队':<18} {'客队':<18} {'状态':<10}")
+        print('-' * 74)
+
+        for match in matches:
+            print(f"{match['日期']:<12} {match['时间']:<8} {match['组别']:<8} "
+                  f"{match['队伍1']:<18} {match['队伍2']:<18} {match['状态']:<10}")
+
+
+def main():
+    """主函数 - 演示数据加载器的使用"""
+    loader = KPLDataLoader()
+
+    try:
+        data = loader.load_latest()
+        print("="*90)
+        print(f"已加载数据：{data['赛事']} - {data['阶段']}")
+        print(f"数据日期：{data['数据日期']}")
+        print("="*90)
+
+        # 打印所有积分榜
+        loader.print_all_standings()
+
+        # 打印剩余赛程
+        loader.print_remaining_matches()
+
+        # 打印赛制规则
+        rules = loader.get_rules()
+        print(f"\n赛制说明：")
+        print(f"  常规赛：{rules.get('常规赛', 'N/A')}")
+        print(f"  卡位赛规则：")
+        for key, value in rules.get('卡位赛规则', {}).items():
+            print(f"    {key}: {value}")
+
+    except Exception as e:
+        print(f"错误：{e}")
+
+
+if __name__ == "__main__":
+    main()

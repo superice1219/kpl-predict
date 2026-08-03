@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(rm -rf 分析脚本/__pycache__)",
+      "Bash(python 分析脚本/quantitative_analysis.py 数据/2026夏季赛_常规赛第二轮.json)"
+    ]
+  }
+}

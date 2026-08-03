@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""
+KPL增量分析工具
+检测JSON数据变化 → 报告受影响组别 → 生成分析报告
+"""
+
+import json
+import sys
+import subprocess
+from pathlib import Path
+from datetime import date
+
+if sys.platform == 'win32':
+    sys.stdout.reconfigure(encoding='utf-8')
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = SCRIPT_DIR.parent
+DATA_DIR = PROJECT_DIR / "数据"
+SNAPSHOT_FILE = DATA_DIR / ".分析快照.json"
+GROUPS = ["S组", "A组", "B组"]
+
+
+def load_snapshot():
+    if not SNAPSHOT_FILE.exists():
+        return {"已分析比赛": []}
+    with open(SNAPSHOT_FILE, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def save_snapshot(history, data_file):
+    with open(SNAPSHOT_FILE, 'w', encoding='utf-8') as f:
+        json.dump({
+            "已分析比赛": history,
+            "分析日期": str(date.today()),
+            "数据文件": data_file
+        }, f, ensure_ascii=False, indent=2)
+
+
+def match_key(m):
+    return f"{m['日期']}|{m['队伍1']}|{m['队伍2']}"
+
+
+def main():
+    # 找最新JSON
+    json_files = sorted(DATA_DIR.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+    json_files = [f for f in json_files if ".分析快照" not in f.name]
+    if not json_files:
+        print("未找到数据文件")
+        return
+
+    data_file = json_files[0]
+    with open(data_file, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+
+    # 对比变化
+    snapshot = load_snapshot()
+    current_history = data.get("历史比赛结果", [])
+    old_keys = {match_key(m) for m in snapshot.get("已分析比赛", [])}
+    new_matches = [m for m in current_history if match_key(m) not in old_keys]
+
+    print(f"{'='*60}")
+    print(f"KPL 增量分析 - {data.get('赛事', '')} {data.get('阶段', '')}")
+    print(f"数据文件: {data_file.name}")
+    print(f"{'='*60}")
+
+    # 构建队伍→组别映射（动态检测组别）
+    groups = [g for g in GROUPS if g in data and "队伍" in data[g]]
+    team_group = {}
+    for g in groups:
+        for name in data[g]["队伍"]:
+            team_group[name] = g
+
+    if new_matches:
+        affected = set()
+        print(f"\n检测到 {len(new_matches)} 场新增比赛结果：")
+        for m in new_matches:
+            g = team_group.get(m["队伍1"], "?")
+            affected.add(g)
+            print(f"  {m['日期']} {m['队伍1']} {m['比分']} {m['队伍2']} ({g})")
+        print(f"\n受影响组别: {', '.join(sorted(affected))}")
+    else:
+        print("\n无新增比赛结果。")
+
+    remaining = data.get("剩余赛程", [])
+    if remaining:
+        print(f"\n剩余 {len(remaining)} 场比赛，生成分析报告...")
+    else:
+        print(f"\n所有比赛已完成。")
+
+    # 调用 quantitative_analysis.py 生成报告（传上一阶段文件用于ELO继承）
+    import os
+    env = os.environ.copy()
+    env['PYTHONIOENCODING'] = 'utf-8'
+    cmd = [sys.executable, str(SCRIPT_DIR / "quantitative_analysis.py")]
+    if len(json_files) >= 2:
+        cmd.append(str(json_files[1]))  # 上一阶段数据文件
+    result = subprocess.run(
+        cmd,
+        capture_output=True, text=True, encoding='utf-8', errors='replace',
+        cwd=str(PROJECT_DIR), env=env
+    )
+
+    if result.returncode == 0:
+        # 提取报告保存路径
+        for line in result.stdout.split('\n'):
+            if '报告已保存' in line:
+                print(f"\n{line.strip()}")
+                break
+        print("\n分析完成！")
+    else:
+        print(f"\n分析脚本报错：\n{result.stderr}")
+
+    # 保存快照
+    save_snapshot(current_history, data_file.name)
+    print("快照已更新。")
+
+
+if __name__ == "__main__":
+    main()

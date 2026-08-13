@@ -7,6 +7,7 @@ KPL 2026夏季赛 排名预测与晋级量化分析
 import json
 import sys
 import time
+from datetime import date
 from itertools import product
 from collections import defaultdict
 from pathlib import Path
@@ -352,6 +353,7 @@ def main():
     r(f"# KPL 2026夏季赛 {data['阶段']} - 排名预测与晋级量化分析")
     r(f"")
     r(f"**数据日期**: {data['数据日期']}  ")
+    r(f"**报告日期**: {date.today().isoformat()}  ")
     r(f"**计算方法**: 动态ELO（含比分差距+爆冷加成） + {method_name}  ")
     r(f"**剩余比赛**: {len(match_list)}场  ")
     r(f"")
@@ -528,9 +530,10 @@ def main():
     print()
     print(output)
 
-    # 保存文件
+    # 保存文件（文件名用报告生成日期）
     OUTPUT_DIR.mkdir(exist_ok=True)
-    output_file = OUTPUT_DIR / f"{data['数据日期'].replace('-', '')}_{data['赛事']}{data['阶段']}_排名预测.md"
+    report_date = date.today().isoformat().replace('-', '')
+    output_file = OUTPUT_DIR / f"{report_date}_{data['赛事']}{data['阶段']}_排名预测.md"
     with open(output_file, 'w', encoding='utf-8') as f:
         f.write(output)
     print(f"\n报告已保存: {output_file}")

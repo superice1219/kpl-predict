@@ -556,7 +556,7 @@ class Match录入工具:
         ttk.Label(self.group_frame, text="赛制:").pack(side="left", padx=(15, 0))
         self.var_format = tk.StringVar(value="BO5")
         self.combo_format = ttk.Combobox(self.group_frame, textvariable=self.var_format,
-                                         values=["BO5", "BO7"], width=6, state="readonly")
+                                         values=["BO3", "BO5", "BO7", "BO9"], width=6, state="readonly")
         self.combo_format.pack(side="left", padx=5)
 
         # 队伍1 + 比分
@@ -799,7 +799,7 @@ class Match录入工具:
             messagebox.showwarning("提示", "比赛不能平局")
             return
         s1, s2 = int(s1), int(s2)
-        win_needed = 4 if fmt == "BO7" else 3
+        win_needed = {"BO3": 2, "BO5": 3, "BO7": 4, "BO9": 5}.get(fmt, 3)
         if max(s1, s2) < win_needed or max(s1, s2) > 5:
             messagebox.showwarning("提示", f"{fmt}比分不合法（需要{win_needed}胜）")
             return
@@ -1044,7 +1044,7 @@ class Match录入工具:
         ttk.Label(dlg, text="筛选赛制:").grid(row=2, column=0, padx=10, pady=3, sticky="e")
         var_filter_fmt = tk.StringVar(value="全部")
         combo_ff = ttk.Combobox(dlg, textvariable=var_filter_fmt, width=10,
-                                values=["全部", "BO5", "BO7"], state="readonly")
+                                values=["全部", "BO3", "BO5", "BO7", "BO9"], state="readonly")
         combo_ff.grid(row=2, column=1, padx=5, pady=3, sticky="w")
 
         ttk.Separator(dlg).grid(row=3, column=0, columnspan=2, sticky="ew", padx=10, pady=5)
@@ -1063,7 +1063,7 @@ class Match录入工具:
         ttk.Label(dlg, text="赛制:").grid(row=6, column=0, padx=10, pady=3, sticky="e")
         var_new_fmt = tk.StringVar(value="不变")
         combo_nf = ttk.Combobox(dlg, textvariable=var_new_fmt, width=10,
-                                values=["不变", "BO5", "BO7"], state="readonly")
+                                values=["不变", "BO3", "BO5", "BO7", "BO9"], state="readonly")
         combo_nf.grid(row=6, column=1, padx=5, pady=3, sticky="w")
 
         def do_batch():

@@ -552,6 +552,13 @@ class Match录入工具:
         self.combo_group.pack(side="left", padx=5)
         self.combo_group.bind("<<ComboboxSelected>>", self.on_group_change)
 
+        # 赛制
+        ttk.Label(self.group_frame, text="赛制:").pack(side="left", padx=(15, 0))
+        self.var_format = tk.StringVar(value="BO5")
+        self.combo_format = ttk.Combobox(self.group_frame, textvariable=self.var_format,
+                                         values=["BO5", "BO7"], width=6, state="readonly")
+        self.combo_format.pack(side="left", padx=5)
+
         # 队伍1 + 比分
         row1 = ttk.Frame(frame_input)
         row1.pack(fill="x", pady=2)
@@ -592,13 +599,14 @@ class Match录入工具:
         ttk.Entry(search_frame, textvariable=self.var_search, width=20).pack(side="left", padx=4)
         ttk.Button(search_frame, text="清空", width=4,
                    command=lambda: self.var_search.set("")).pack(side="left")
+        ttk.Button(search_frame, text="批量修改", command=self.batch_edit_remaining).pack(side="left", padx=10)
 
         self.tree_remaining = ttk.Treeview(frame_remaining,
-                                            columns=("日期", "组别", "队伍1", "队伍2"),
+                                            columns=("日期", "组别", "赛制", "队伍1", "队伍2"),
                                             show="headings", height=5)
         self.sort_remaining_col = None
         self.sort_remaining_reverse = False
-        for col, w in [("日期", 14), ("组别", 8), ("队伍1", 18), ("队伍2", 18)]:
+        for col, w in [("日期", 14), ("组别", 8), ("赛制", 6), ("队伍1", 18), ("队伍2", 18)]:
             self.tree_remaining.heading(col, text=col,
                                         command=lambda c=col: self.sort_remaining(c))
             self.tree_remaining.column(col, width=w * 7, anchor="center")
@@ -648,11 +656,12 @@ class Match录入工具:
         if not sel:
             return None
         vals = self.tree_remaining.item(sel[0])["values"]
+        # 列顺序: 日期, 组别, 赛制, 队伍1, 队伍2
         for i, m in enumerate(self.data.get("剩余赛程", [])):
             if (str(m.get("日期", "")) == str(vals[0]) and
                 str(m.get("组别", "")) == str(vals[1]) and
-                str(m.get("队伍1", "")) == str(vals[2]) and
-                str(m.get("队伍2", "")) == str(vals[3])):
+                str(m.get("队伍1", "")) == str(vals[3]) and
+                str(m.get("队伍2", "")) == str(vals[4])):
                 return i, m
         return None
 
@@ -756,8 +765,11 @@ class Match录入工具:
         if group and self.groups:
             self.var_group.set(group)
             self.on_group_change()
-        self.var_team1.set(vals[2])
-        self.var_team2.set(vals[3])
+        fmt = vals[2]
+        if fmt:
+            self.var_format.set(fmt)
+        self.var_team1.set(vals[3])
+        self.var_team2.set(vals[4])
         self.var_score1.set("3")
         self.var_score2.set("0")
 
@@ -772,6 +784,7 @@ class Match录入工具:
         s2 = self.var_score2.get().strip()
         dt = self._get_date()
         group = self.var_group.get().strip() if self.groups else ""
+        fmt = self.var_format.get().strip() if hasattr(self, 'var_format') else "BO5"
 
         if not t1 or not t2:
             messagebox.showwarning("提示", "请选择两支队伍")
@@ -786,8 +799,9 @@ class Match录入工具:
             messagebox.showwarning("提示", "比赛不能平局")
             return
         s1, s2 = int(s1), int(s2)
-        if max(s1, s2) < 3 or max(s1, s2) > 5:
-            messagebox.showwarning("提示", "比分不合法")
+        win_needed = 4 if fmt == "BO7" else 3
+        if max(s1, s2) < win_needed or max(s1, s2) > 5:
+            messagebox.showwarning("提示", f"{fmt}比分不合法（需要{win_needed}胜）")
             return
 
         score_str = f"{s1}:{s2}"
@@ -801,6 +815,8 @@ class Match录入工具:
         result = {"日期": dt, "队伍1": t1, "队伍2": t2, "比分": score_str}
         if group:
             result["组别"] = group
+        if fmt:
+            result["赛制"] = fmt
         self.data["历史比赛结果"].append(result)
 
         self.data["剩余赛程"] = [
@@ -829,6 +845,8 @@ class Match录入工具:
         }
         if "组别" in last:
             restore["组别"] = last["组别"]
+        if "赛制" in last:
+            restore["赛制"] = last["赛制"]
         self.data["剩余赛程"].append(restore)
         history.pop()
         self.save_data()
@@ -952,6 +970,8 @@ class Match录入工具:
                            "队伍2": m["队伍2"], "状态": "未开始"}
                 if "组别" in m:
                     restore["组别"] = m["组别"]
+                if "赛制" in m:
+                    restore["赛制"] = m["赛制"]
                 self.data["剩余赛程"].append(restore)
                 self.data["历史比赛结果"].pop(i)
                 break
@@ -978,7 +998,7 @@ class Match录入工具:
         self.filter_remaining()
 
     def _update_remaining_heading(self):
-        for c in ["日期", "组别", "队伍1", "队伍2"]:
+        for c in ["日期", "组别", "赛制", "队伍1", "队伍2"]:
             suffix = ""
             if self.sort_remaining_col == c:
                 suffix = " ▼" if self.sort_remaining_reverse else " ▲"
@@ -994,7 +1014,93 @@ class Match录入工具:
             if keyword and keyword not in text:
                 continue
             self.tree_remaining.insert("", "end", values=(
-                m.get("日期", ""), m.get("组别", ""), m.get("队伍1", ""), m.get("队伍2", "")))
+                m.get("日期", ""), m.get("组别", ""), m.get("赛制", "BO5"),
+                m.get("队伍1", ""), m.get("队伍2", "")))
+
+    def batch_edit_remaining(self):
+        """批量修改剩余赛程（组别/赛制/日期）"""
+        if not self.remaining_data:
+            messagebox.showinfo("提示", "没有剩余赛程")
+            return
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title("批量修改赛程")
+        dlg.geometry("340x240")
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+        dlg.grab_set()
+
+        ttk.Label(dlg, text="按条件筛选要修改的比赛:", font=("", 10, "bold")).grid(
+            row=0, column=0, columnspan=2, padx=10, pady=(10, 5), sticky="w")
+
+        # 筛选条件：组别
+        ttk.Label(dlg, text="筛选组别:").grid(row=1, column=0, padx=10, pady=3, sticky="e")
+        var_filter_group = tk.StringVar(value="全部")
+        combo_fg = ttk.Combobox(dlg, textvariable=var_filter_group, width=10,
+                                values=["全部"] + self.groups, state="readonly")
+        combo_fg.grid(row=1, column=1, padx=5, pady=3, sticky="w")
+
+        # 筛选条件：赛制
+        ttk.Label(dlg, text="筛选赛制:").grid(row=2, column=0, padx=10, pady=3, sticky="e")
+        var_filter_fmt = tk.StringVar(value="全部")
+        combo_ff = ttk.Combobox(dlg, textvariable=var_filter_fmt, width=10,
+                                values=["全部", "BO5", "BO7"], state="readonly")
+        combo_ff.grid(row=2, column=1, padx=5, pady=3, sticky="w")
+
+        ttk.Separator(dlg).grid(row=3, column=0, columnspan=2, sticky="ew", padx=10, pady=5)
+
+        ttk.Label(dlg, text="改为:", font=("", 10, "bold")).grid(
+            row=4, column=0, columnspan=2, padx=10, pady=3, sticky="w")
+
+        # 新组别
+        ttk.Label(dlg, text="组别:").grid(row=5, column=0, padx=10, pady=3, sticky="e")
+        var_new_group = tk.StringVar(value="不变")
+        combo_ng = ttk.Combobox(dlg, textvariable=var_new_group, width=10,
+                                values=["不变"] + self.groups, state="readonly")
+        combo_ng.grid(row=5, column=1, padx=5, pady=3, sticky="w")
+
+        # 新赛制
+        ttk.Label(dlg, text="赛制:").grid(row=6, column=0, padx=10, pady=3, sticky="e")
+        var_new_fmt = tk.StringVar(value="不变")
+        combo_nf = ttk.Combobox(dlg, textvariable=var_new_fmt, width=10,
+                                values=["不变", "BO5", "BO7"], state="readonly")
+        combo_nf.grid(row=6, column=1, padx=5, pady=3, sticky="w")
+
+        def do_batch():
+            filter_group = var_filter_group.get()
+            filter_fmt = var_filter_fmt.get()
+            new_group = var_new_group.get()
+            new_fmt = var_new_fmt.get()
+
+            if new_group == "不变" and new_fmt == "不变":
+                messagebox.showwarning("提示", "请选择要修改的字段", parent=dlg)
+                return
+
+            count = 0
+            for m in self.data.get("剩余赛程", []):
+                # 筛选
+                if filter_group != "全部" and m.get("组别") != filter_group:
+                    continue
+                if filter_fmt != "全部" and m.get("赛制", "BO5") != filter_fmt:
+                    continue
+                # 修改
+                if new_group != "不变":
+                    m["组别"] = new_group
+                if new_fmt != "不变":
+                    m["赛制"] = new_fmt
+                count += 1
+
+            if count == 0:
+                messagebox.showinfo("提示", "没有符合条件的比赛", parent=dlg)
+                return
+
+            self.save_data()
+            self.refresh_display()
+            dlg.destroy()
+            messagebox.showinfo("完成", f"已批量修改 {count} 场比赛")
+
+        ttk.Button(dlg, text="执行修改", command=do_batch).grid(
+            row=7, column=0, columnspan=2, pady=12)
 
     def refresh_display(self):
         group_order = {g: i for i, g in enumerate(self.groups)} if self.groups else {}

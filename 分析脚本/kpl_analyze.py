@@ -116,7 +116,6 @@ def main():
 
     # 自动提交git
     try:
-        import subprocess
         subprocess.run(["git", "add", "-A"],
                        capture_output=True, cwd=str(PROJECT_DIR), timeout=10)
         subprocess.run(["git", "commit", "-m", f"分析更新: {data.get('阶段', '')} ({data_file.name})"],

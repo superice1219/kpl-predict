@@ -144,27 +144,25 @@ def apply_h2h_tiebreaker(teams, h2h_records, group_rank_order):
     return result
 
 
-def record_ranks(sorted_teams, rank_probs, promo_counts, group, combo_prob):
-    """记录排名概率。sorted_teams已由apply_h2h_tiebreaker排好序，直接按位置记录。"""
+def record_ranks(sorted_teams, rank_probs, promo_counts, group, combo_prob, promo_rules=None):
+    """记录排名概率。sorted_teams已由apply_h2h_tiebreaker排好序，直接按位置记录。
+    promo_rules: 按组别的晋级规则映射 {组别: {rank: 标签}}，缺省用第二轮规则"""
+    if promo_rules is None:
+        # 默认第二轮规则
+        promo_rules = {
+            "S组": {1: "直接晋级", 2: "直接晋级", 3: "直接晋级", 4: "直接晋级",
+                    5: "SA卡位赛", 6: "SA卡位赛"},
+            "A组": {1: "SA卡位赛", 2: "SA卡位赛", 3: "留在A组", 4: "留在A组",
+                    5: "AB卡位赛", 6: "AB卡位赛"},
+            "B组": {1: "AB卡位赛", 2: "AB卡位赛", 3: "直接淘汰", 4: "直接淘汰",
+                    5: "直接淘汰", 6: "直接淘汰"},
+        }
+
+    rules = promo_rules.get(group, {})
     for rank_pos, t in enumerate(sorted_teams, 1):
         name = t["战队"]
         rank_probs[name][rank_pos] += combo_prob
-
-        if group == "S组":
-            key = "直接晋级" if rank_pos <= 4 else "SA卡位赛"
-        elif group == "A组":
-            # 适配不同阶段规则：第二轮(2/4卡位赛) 或 第三轮(4/2淘汰)
-            if len(sorted_teams) == 6:
-                key = "直接晋级" if rank_pos <= 4 else "直接淘汰"
-            else:
-                if rank_pos <= 2:
-                    key = "SA卡位赛"
-                elif rank_pos <= 4:
-                    key = "留在A组"
-                else:
-                    key = "AB卡位赛"
-        else:
-            key = "AB卡位赛" if rank_pos <= 2 else "直接淘汰"
+        key = rules.get(rank_pos, "其他")
         promo_counts[group][name][key] += combo_prob
 
 
@@ -179,6 +177,18 @@ def main():
     data_file = json_files[0]
     data = loader.load(data_file)
     groups = [g for g in ["S组", "A组", "B组"] if g in data and "队伍" in data[g]]
+
+    # 确定晋级规则（按阶段）
+    stage = data.get("阶段", "")
+    if "第三轮" in stage or "第三阶段" in stage:
+        promo_rules = {
+            "S组": {1: "胜者组", 2: "胜者组", 3: "胜者组", 4: "胜者组",
+                    5: "败者组", 6: "败者组"},
+            "A组": {1: "败者组", 2: "败者组", 3: "败者组", 4: "败者组",
+                    5: "淘汰", 6: "淘汰"},
+        }
+    else:
+        promo_rules = None  # 用默认第二轮规则
 
     # 从比赛结果自动计算积分榜（不依赖JSON手填字段）
     computed = loader.compute_standings()
@@ -277,7 +287,7 @@ def main():
             # 排名 & 记录概率（含胜负关系tiebreaker）
             for g in groups:
                 ranked = apply_h2h_tiebreaker(sim[g], h2h[g], rank_order[g])
-                record_ranks(ranked, rank_probs, promo_counts, g, combo_prob)
+                record_ranks(ranked, rank_probs, promo_counts, g, combo_prob, promo_rules)
     else:
         # 蒙特卡洛模拟（路径内ELO演化：每场赛后更新双方ELO，体现状态动量）
         import random
@@ -341,7 +351,7 @@ def main():
 
             for g in groups:
                 ranked = apply_h2h_tiebreaker(sim[g], h2h[g], rank_order[g])
-                record_ranks(ranked, rank_probs, promo_counts, g, 1.0 / NUM_SIMS)
+                record_ranks(ranked, rank_probs, promo_counts, g, 1.0 / NUM_SIMS, promo_rules)
 
     elapsed = time.time() - start
     print(f"完成! 耗时{elapsed:.3f}秒")
@@ -421,30 +431,54 @@ def main():
     r(f"")
     if "S组" in groups:
         r(f"### S组")
-        r(f"S组规则: **前4名**直接晋级, **后2名**参加卡位赛")
-        r(f"")
-        r(f"| 战队 | 当前排名 | 直接晋级(前4) | 卡位赛(后2) |")
-        r(f"|------|----------|---------------|-------------|")
-        for t in computed["S组"]:
-            name = t["战队"]
-            adv = promo_counts["S组"][name]["直接晋级"] * 100
-            sa = promo_counts["S组"][name]["SA卡位赛"] * 100
-            adv_s = f"**{adv:.2f}%**" if adv > 99.95 else f"{adv:.2f}%"
-            sa_s = f"**{sa:.2f}%**" if sa > 99.95 else f"{sa:.2f}%"
-            r(f"| {name} | 第{t['排名']}名 | {adv_s} | {sa_s} |")
+        if promo_rules:
+            r(f"S组规则: **前4名**进胜者组, **后2名**进败者组")
+            r(f"")
+            r(f"| 战队 | 当前排名 | 胜者组(前4) | 败者组(后2) |")
+            r(f"|------|----------|-------------|-------------|")
+            for t in computed["S组"]:
+                name = t["战队"]
+                w = promo_counts["S组"][name]["胜者组"] * 100
+                l = promo_counts["S组"][name]["败者组"] * 100
+                w_s = f"**{w:.2f}%**" if w > 99.95 else f"{w:.2f}%"
+                l_s = f"**{l:.2f}%**" if l > 99.95 else f"{l:.2f}%"
+                r(f"| {name} | 第{t['排名']}名 | {w_s} | {l_s} |")
+        else:
+            r(f"S组规则: **前4名**直接晋级, **后2名**参加卡位赛")
+            r(f"")
+            r(f"| 战队 | 当前排名 | 直接晋级(前4) | 卡位赛(后2) |")
+            r(f"|------|----------|---------------|-------------|")
+            for t in computed["S组"]:
+                name = t["战队"]
+                adv = promo_counts["S组"][name]["直接晋级"] * 100
+                sa = promo_counts["S组"][name]["SA卡位赛"] * 100
+                adv_s = f"**{adv:.2f}%**" if adv > 99.95 else f"{adv:.2f}%"
+                sa_s = f"**{sa:.2f}%**" if sa > 99.95 else f"{sa:.2f}%"
+                r(f"| {name} | 第{t['排名']}名 | {adv_s} | {sa_s} |")
         r(f"")
 
     if "A组" in groups:
         r(f"### A组")
-        r(f"A组规则: **前4名**直接晋级, **后2名**淘汰")
-        r(f"")
-        r(f"| 战队 | 当前排名 | 直接晋级(前4) | 淘汰(后2) |")
-        r(f"|------|----------|---------------|-----------|")
-        for t in computed["A组"]:
-            name = t["战队"]
-            adv = promo_counts["A组"][name]["直接晋级"] * 100
-            elim = promo_counts["A组"][name]["直接淘汰"] * 100
-            r(f"| {name} | 第{t['排名']}名 | {adv:.2f}% | {elim:.2f}% |")
+        if promo_rules:
+            r(f"A组规则: **前4名**进败者组, **后2名**淘汰")
+            r(f"")
+            r(f"| 战队 | 当前排名 | 败者组(前4) | 淘汰(后2) |")
+            r(f"|------|----------|-------------|-----------|")
+            for t in computed["A组"]:
+                name = t["战队"]
+                lb = promo_counts["A组"][name]["败者组"] * 100
+                elim = promo_counts["A组"][name]["淘汰"] * 100
+                r(f"| {name} | 第{t['排名']}名 | {lb:.2f}% | {elim:.2f}% |")
+        else:
+            r(f"A组规则: **前4名**直接晋级, **后2名**淘汰")
+            r(f"")
+            r(f"| 战队 | 当前排名 | 直接晋级(前4) | 淘汰(后2) |")
+            r(f"|------|----------|---------------|-----------|")
+            for t in computed["A组"]:
+                name = t["战队"]
+                adv = promo_counts["A组"][name]["直接晋级"] * 100
+                elim = promo_counts["A组"][name]["直接淘汰"] * 100
+                r(f"| {name} | 第{t['排名']}名 | {adv:.2f}% | {elim:.2f}% |")
         r(f"")
 
     if "B组" in groups:
@@ -466,35 +500,54 @@ def main():
 
     if "S组" in groups:
         r(f"### S组")
-        s_sorted = sorted(computed["S组"],
-                          key=lambda t: -promo_counts["S组"][t["战队"]]["直接晋级"])
-        for t in s_sorted:
-            name = t["战队"]
-            adv = promo_counts["S组"][name]["直接晋级"] * 100
-            if adv > 99:
-                status = "锁定晋级"
-            elif adv > 80:
-                status = "大概率晋级"
-            elif adv > 50:
-                status = "有望晋级"
-            elif adv > 20:
-                status = "有晋级可能"
-            else:
-                status = "大概率卡位赛"
-            r(f"- **{name}**: 直接晋级 {adv:.2f}% ({status})")
+        if promo_rules:
+            s_sorted = sorted(computed["S组"],
+                              key=lambda t: -promo_counts["S组"][t["战队"]]["胜者组"])
+            for t in s_sorted:
+                name = t["战队"]
+                w = promo_counts["S组"][name]["胜者组"] * 100
+                if w > 99:
+                    status = "锁定胜者组"
+                elif w > 80:
+                    status = "大概率胜者组"
+                elif w > 50:
+                    status = "有望胜者组"
+                elif w > 20:
+                    status = "有胜者组可能"
+                else:
+                    status = "大概率败者组"
+                r(f"- **{name}**: 胜者组 {w:.2f}% ({status})")
+        else:
+            s_sorted = sorted(computed["S组"],
+                              key=lambda t: -promo_counts["S组"][t["战队"]]["直接晋级"])
+            for t in s_sorted:
+                name = t["战队"]
+                adv = promo_counts["S组"][name]["直接晋级"] * 100
+                if adv > 99:
+                    status = "锁定晋级"
+                elif adv > 80:
+                    status = "大概率晋级"
+                elif adv > 50:
+                    status = "有望晋级"
+                elif adv > 20:
+                    status = "有晋级可能"
+                else:
+                    status = "大概率卡位赛"
+                r(f"- **{name}**: 直接晋级 {adv:.2f}% ({status})")
         r(f"")
 
     if "A组" in groups:
         r(f"### A组")
-        for t in computed["A组"]:
-            name = t["战队"]
-            if len(computed["A组"]) == 6 and "直接晋级" in promo_counts["A组"][name]:
-                # 第三轮规则: 前4晋级, 后2淘汰
-                adv = promo_counts["A组"][name].get("直接晋级", 0) * 100
-                elim = promo_counts["A组"][name].get("直接淘汰", 0) * 100
-                status = "锁定晋级" if adv > 99 else "锁定淘汰" if elim > 99 else f"晋级{adv:.0f}%"
-                r(f"- **{name}**: 晋级 {adv:.1f}% | 淘汰 {elim:.1f}% ({status})")
-            else:
+        if promo_rules:
+            for t in computed["A组"]:
+                name = t["战队"]
+                lb = promo_counts["A组"][name].get("败者组", 0) * 100
+                elim = promo_counts["A组"][name].get("淘汰", 0) * 100
+                status = "锁定败者组" if lb > 99 else "锁定淘汰" if elim > 99 else f"败者组{lb:.0f}%"
+                r(f"- **{name}**: 败者组 {lb:.1f}% | 淘汰 {elim:.1f}% ({status})")
+        else:
+            for t in computed["A组"]:
+                name = t["战队"]
                 sa = promo_counts["A组"][name]["SA卡位赛"] * 100
                 stay = promo_counts["A组"][name]["留在A组"] * 100
                 ab = promo_counts["A组"][name]["AB卡位赛"] * 100

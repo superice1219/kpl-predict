@@ -506,8 +506,10 @@ def main():
             for t in s_sorted:
                 name = t["战队"]
                 w = promo_counts["S组"][name]["胜者组"] * 100
-                if w > 99:
+                if w >= 99.99:
                     status = "锁定胜者组"
+                elif w > 99:
+                    status = "极大概率胜者组"
                 elif w > 80:
                     status = "大概率胜者组"
                 elif w > 50:
@@ -523,8 +525,10 @@ def main():
             for t in s_sorted:
                 name = t["战队"]
                 adv = promo_counts["S组"][name]["直接晋级"] * 100
-                if adv > 99:
+                if adv >= 99.99:
                     status = "锁定晋级"
+                elif adv > 99:
+                    status = "极大概率晋级"
                 elif adv > 80:
                     status = "大概率晋级"
                 elif adv > 50:
@@ -543,7 +547,16 @@ def main():
                 name = t["战队"]
                 lb = promo_counts["A组"][name].get("败者组", 0) * 100
                 elim = promo_counts["A组"][name].get("淘汰", 0) * 100
-                status = "锁定败者组" if lb > 99 else "锁定淘汰" if elim > 99 else f"败者组{lb:.0f}%"
+                if lb >= 99.99:
+                    status = "锁定败者组"
+                elif elim >= 99.99:
+                    status = "锁定淘汰"
+                elif lb > 99:
+                    status = "极大概率败者组"
+                elif elim > 99:
+                    status = "极大概率淘汰"
+                else:
+                    status = f"败者组{lb:.0f}%"
                 r(f"- **{name}**: 败者组 {lb:.1f}% | 淘汰 {elim:.1f}% ({status})")
         else:
             for t in computed["A组"]:
@@ -562,8 +575,10 @@ def main():
             name = t["战队"]
             ab = promo_counts["B组"][name]["AB卡位赛"] * 100
             elim = promo_counts["B组"][name]["直接淘汰"] * 100
-            if elim > 99:
+            if elim >= 99.99:
                 status = "已锁定淘汰"
+            elif elim > 99:
+                status = "极大概率淘汰"
             elif elim > 80:
                 status = "大概率淘汰"
             elif ab > 80:

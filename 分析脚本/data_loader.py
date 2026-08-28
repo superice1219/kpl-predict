@@ -73,7 +73,8 @@ class KPLDataLoader:
         if not self.current_data:
             raise ValueError("请先加载数据")
 
-        groups = [g for g in ['S组', 'A组', 'B组'] if g in self.current_data and '队伍' in self.current_data[g]]
+        SKIP_KEYS = {'赛事', '阶段', '数据日期', '赛制说明', '剩余赛程', '历史比赛结果'}
+        groups = [k for k in self.current_data if k not in SKIP_KEYS and isinstance(self.current_data[k], dict) and '队伍' in self.current_data[k]]
 
         # 1. 队伍→组别映射（来自各组队伍列表，不依赖比赛的组别标签）
         team_group = {}
@@ -185,7 +186,8 @@ class KPLDataLoader:
         if not self.current_data:
             raise ValueError("请先加载数据")
 
-        groups = [g for g in ['S组', 'A组', 'B组'] if g in self.current_data and '队伍' in self.current_data[g]]
+        SKIP_KEYS = {'赛事', '阶段', '数据日期', '赛制说明', '剩余赛程', '历史比赛结果'}
+        groups = [k for k in self.current_data if k not in SKIP_KEYS and isinstance(self.current_data[k], dict) and '队伍' in self.current_data[k]]
         team_group = {}
         for g in groups:
             for name in self.current_data[g]['队伍']:
@@ -241,7 +243,8 @@ class KPLDataLoader:
         if not self.current_data:
             raise ValueError("请先加载数据")
 
-        groups = [g for g in ['S组', 'A组', 'B组'] if g in self.current_data and '队伍' in self.current_data[g]]
+        SKIP_KEYS = {'赛事', '阶段', '数据日期', '赛制说明', '剩余赛程', '历史比赛结果'}
+        groups = [k for k in self.current_data if k not in SKIP_KEYS and isinstance(self.current_data[k], dict) and '队伍' in self.current_data[k]]
         team_group = {}
         for g in groups:
             for name in self.current_data[g]['队伍']:

@@ -176,7 +176,10 @@ def main():
         return
     data_file = json_files[0]
     data = loader.load(data_file)
-    groups = [g for g in ["S组", "A组", "B组"] if g in data and "队伍" in data[g]]
+    # 动态检测组别（S/A/B组、胜者组/败者组等任意含"队伍"的键）
+    SKIP_KEYS = {"赛事", "阶段", "数据日期", "赛制说明", "剩余赛程", "历史比赛结果"}
+    groups = [k for k in data if k not in SKIP_KEYS
+              and isinstance(data[k], dict) and "队伍" in data[k]]
 
     # 确定晋级规则（按阶段）
     stage = data.get("阶段", "")

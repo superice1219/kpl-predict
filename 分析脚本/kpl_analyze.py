@@ -87,13 +87,21 @@ def main():
     else:
         print(f"\n所有比赛已完成。")
 
-    # 调用 quantitative_analysis.py 生成报告（传上一阶段文件用于ELO继承）
+    # 季后赛（淘汰制）走专用双败模拟，常规赛走积分排名分析
+    stage = data.get("阶段", "")
+    is_playoff = "季后赛" in stage or "淘汰" in json.dumps(data.get("赛制说明", {}), ensure_ascii=False)
+
     import os
     env = os.environ.copy()
     env['PYTHONIOENCODING'] = 'utf-8'
-    cmd = [sys.executable, str(SCRIPT_DIR / "quantitative_analysis.py")]
-    if len(json_files) >= 2:
-        cmd.append(str(json_files[1]))  # 上一阶段数据文件
+    if is_playoff:
+        print("检测到淘汰赛制，使用双败淘汰模拟...")
+        script = SCRIPT_DIR / "playoff_report.py"
+    else:
+        script = SCRIPT_DIR / "quantitative_analysis.py"
+    cmd = [sys.executable, str(script)]
+    if not is_playoff and len(json_files) >= 2:
+        cmd.append(str(json_files[1]))  # 上一阶段数据文件（ELO继承）
     result = subprocess.run(
         cmd,
         capture_output=True, text=True, encoding='utf-8', errors='replace',

@@ -218,10 +218,12 @@ def main():
     for g in groups:
         rank_order[g] = {t["战队"]: t["排名"] for t in computed[g]}
 
-    # 预处理剩余赛程 → 6种结果
+    # 预处理剩余赛程 → 6种结果（跳过对手待定的场次）
     match_list = []
     for m in data["剩余赛程"]:
         home, away, group = m["队伍1"], m["队伍2"], m["组别"]
+        if not home or not away or home not in elo or away not in elo:
+            continue  # 对手待定
         p = elo_win_prob(elo[home], elo[away])
         outcomes = get_match_outcomes(p)
         match_list.append({

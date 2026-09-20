@@ -205,24 +205,38 @@ def main():
             loser = t2 if winner == t1 else t1
             netscore[loser] -= net
 
-        # 组内排名
+        # 组内排名（先积分，后净胜分；同分同净胜时并列平摊名次，避免顺序偏差）
         for gname, gteams in [('大师组', masters), ('精英组', elite)]:
-            ranked = sorted(gteams, key=lambda t: (-points[t], -netscore[t]))
-            for rank, t in enumerate(ranked, 1):
-                rank_counts[gname][t][rank] += 1
-                # 晋级规则
-                if gname == '大师组':
-                    if rank <= 4:
-                        advance[t]['直接晋级'] += 1
-                    else:
-                        advance[t]['突围赛'] += 1
-                else:  # 精英组
-                    if rank == 1:
-                        advance[t]['直接晋级'] += 1
-                    elif rank <= 5:
-                        advance[t]['突围赛'] += 1
-                    else:
-                        advance[t]['淘汰'] += 1
+            ranked = sorted(gteams, key=lambda t: (-points[t], -netscore[t], -elo.get(t, 1500)))
+            i = 0
+            while i < len(ranked):
+                j = i + 1
+                while j < len(ranked) \
+                      and points[ranked[j]] == points[ranked[i]] \
+                      and netscore[ranked[j]] == netscore[ranked[i]]:
+                    j += 1
+
+                # 并列区间 [i, j) → 平摊名次 i+1..j
+                tie_count = j - i
+                for k in range(i, j):
+                    t = ranked[k]
+                    for pos in range(i + 1, j + 1):
+                        rank_counts[gname][t][pos] += 1.0 / tie_count
+                        # 晋级判定：按平摊概率计入
+                        w = 1.0 / tie_count
+                        if gname == '大师组':
+                            if pos <= 4:
+                                advance[t]['直接晋级'] += w
+                            else:
+                                advance[t]['突围赛'] += w
+                        else:
+                            if pos <= 1:
+                                advance[t]['直接晋级'] += w
+                            elif pos <= 5:
+                                advance[t]['突围赛'] += w
+                            else:
+                                advance[t]['淘汰'] += w
+                i = j
     elapsed = time.time() - start
 
     R.append('')

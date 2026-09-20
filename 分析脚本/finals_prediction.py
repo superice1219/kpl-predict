@@ -175,9 +175,10 @@ def main():
 
     start = time.time()
     for _ in range(NUM_SIMS):
-        # 本场积分和净胜分
+        # 本场积分、净胜分、胜负关系
         points = {t: 0 for t in masters + elite}
         netscore = {t: 0 for t in masters + elite}
+        h2h_result = {}  # {(win队伍, 输队伍): True}
 
         for m in data['剩余赛程']:
             t1, t2 = m['队伍1'], m['队伍2']
@@ -192,6 +193,8 @@ def main():
             # 抽样比分
             r = random.random()
             winner = t1 if random.random() < p1 else t2
+            loser = t2 if winner == t1 else t1
+            h2h_result[(winner, loser)] = True
             # 胜方净胜局
             cum = 0
             net = 1
@@ -202,12 +205,59 @@ def main():
                     break
             points[winner] += 1
             netscore[winner] += net
-            loser = t2 if winner == t1 else t1
             netscore[loser] -= net
 
-        # 组内排名（先积分，后净胜分；同分同净胜时并列平摊名次，避免顺序偏差）
+        # 组内排名（先积分，后净胜分；同分同净胜按官方加赛规则）
+        def bo1_winner(x, y):
+            """BO1加赛：按ELO胜率抽签"""
+            px = elo_win_prob(elo.get(x, 1500), elo.get(y, 1500))
+            return x if random.random() < px else y
+
+        def resolve_tie(block):
+            """官方加赛规则，返回排好序的block"""
+            n = len(block)
+            if n == 1:
+                return block
+            if n == 2:
+                # 1场BO1，胜者排名更高
+                w = bo1_winner(block[0], block[1])
+                l = block[1] if w == block[0] else block[0]
+                return [w, l]
+            if n == 3:
+                # BO1单循环，若仍循环则再来一轮，直到分出胜负
+                for _ in range(50):  # 防死循环上限
+                    wins_count = {t: 0 for t in block}
+                    for a in range(3):
+                        for b in range(a + 1, 3):
+                            w = bo1_winner(block[a], block[b])
+                            wins_count[w] += 1
+                    # 若果有明确的1/2/3（或1胜2负分层）
+                    order = sorted(block, key=lambda t: -wins_count[t])
+                    if wins_count[order[0]] == 2 or wins_count[order[2]] == 0:
+                        return order  # 分出胜负
+                    # 否则循环(各1胜1负)，继续下一轮
+                return order  # 兜底
+            if n == 4:
+                # 抽签分两组BO1；两组胜者决1-2名；两组败者决3-4名
+                shuffled = block[:]
+                random.shuffle(shuffled)
+                g1, g2 = shuffled[:2], shuffled[2:]
+                w1 = bo1_winner(g1[0], g1[1])
+                l1 = g1[1] if w1 == g1[0] else g1[0]
+                w2 = bo1_winner(g2[0], g2[1])
+                l2 = g2[1] if w2 == g2[0] else g2[0]
+                # 胜者组决赛(1-2名)
+                first = bo1_winner(w1, w2)
+                second = w2 if first == w1 else w1
+                # 败者组决赛(3-4名)
+                third = bo1_winner(l1, l2)
+                fourth = l2 if third == l1 else l1
+                return [first, second, third, fourth]
+            # 5-6人（理论上不会出现，兜底：继续加赛）
+            return block
+
         for gname, gteams in [('大师组', masters), ('精英组', elite)]:
-            ranked = sorted(gteams, key=lambda t: (-points[t], -netscore[t], -elo.get(t, 1500)))
+            ranked = sorted(gteams, key=lambda t: (-points[t], -netscore[t]))
             i = 0
             while i < len(ranked):
                 j = i + 1
@@ -216,26 +266,22 @@ def main():
                       and netscore[ranked[j]] == netscore[ranked[i]]:
                     j += 1
 
-                # 并列区间 [i, j) → 平摊名次 i+1..j
-                tie_count = j - i
-                for k in range(i, j):
-                    t = ranked[k]
-                    for pos in range(i + 1, j + 1):
-                        rank_counts[gname][t][pos] += 1.0 / tie_count
-                        # 晋级判定：按平摊概率计入
-                        w = 1.0 / tie_count
-                        if gname == '大师组':
-                            if pos <= 4:
-                                advance[t]['直接晋级'] += w
-                            else:
-                                advance[t]['突围赛'] += w
+                block = ranked[i:j]
+                if len(block) > 1:
+                    block = resolve_tie(block)
+
+                for k, t in enumerate(block):
+                    pos = i + 1 + k
+                    rank_counts[gname][t][pos] += 1
+                    if gname == '大师组':
+                        advance[t]['直接晋级' if pos <= 4 else '突围赛'] += 1
+                    else:
+                        if pos <= 1:
+                            advance[t]['直接晋级'] += 1
+                        elif pos <= 5:
+                            advance[t]['突围赛'] += 1
                         else:
-                            if pos <= 1:
-                                advance[t]['直接晋级'] += w
-                            elif pos <= 5:
-                                advance[t]['突围赛'] += w
-                            else:
-                                advance[t]['淘汰'] += w
+                            advance[t]['淘汰'] += 1
                 i = j
     elapsed = time.time() - start
 
@@ -281,7 +327,7 @@ def main():
     R.append('')
 
     R.append('---')
-    R.append(f'*组内排名：先积分后净胜分。排名模拟{NUM_SIMS:,}次，耗时{elapsed:.0f}秒*')
+    R.append(f'*组内排名：先积分后净胜分；同分同净胜按官方加赛规则（2队BO1 / 3队BO1单循环 / 4队抽签分两组BO1）。模拟{NUM_SIMS:,}次，耗时{elapsed:.0f}秒*')
 
     output = '\n'.join(R)
     out_file = Path(PROJECT_DIR) / '报告' / f'{date.today().strftime("%Y%m%d")}_KPL 2026年度总决赛擂台赛_逐场预测.md'

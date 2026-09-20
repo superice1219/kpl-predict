@@ -4,6 +4,8 @@ KPL年度总决赛（擂台赛）逐场比分预测
 """
 import sys
 import json
+import random
+import time
 from pathlib import Path
 from collections import defaultdict
 from datetime import date
@@ -20,18 +22,29 @@ from quantitative_analysis import elo_win_prob
 
 
 def build_elo():
-    """ELO链: 常规赛第三轮 → 季后赛 → 擂台赛"""
-    l1 = KPLDataLoader()
-    l1.load(DATA_DIR / "KPL_2026夏季赛_常规赛第三轮.json")
-    elo = l1.compute_elo_ratings()
+    """ELO链: 第二轮 → 第三轮 → 季后赛 → 擂台赛（合并字典，队伍不因中间缺席丢失）"""
+    merged = {}
 
-    l2 = KPLDataLoader()
-    l2.load(DATA_DIR / "KPL_2026夏季赛_季后赛.json")
-    elo = l2.compute_elo_ratings(initial_elo=elo)
+    def run_stage(filename, prev):
+        loader = KPLDataLoader()
+        loader.load(DATA_DIR / filename)
+        stage_elo = loader.compute_elo_ratings(initial_elo=prev)
+        # 合并：缺席本阶段的队伍保留之前ELO
+        result = dict(prev) if prev else {}
+        result.update(stage_elo)
+        return result
 
-    l3 = KPLDataLoader()
-    l3.load(DATA_DIR / "KPL_2026年度总决赛_擂台赛.json")
-    elo = l3.compute_elo_ratings(initial_elo=elo)
+    elo = run_stage("2026夏季赛_常规赛第二轮.json", None)
+    elo = run_stage("KPL_2026夏季赛_常规赛第三轮.json", elo)
+    elo = run_stage("KPL_2026夏季赛_季后赛.json", elo)
+
+    # 只保留擂台赛参赛的12支队伍（合并字典会带入其他队）
+    l = KPLDataLoader()
+    l.load(DATA_DIR / "KPL_2026年度总决赛_擂台赛.json")
+    valid = set(l.current_data['大师组']['队伍']) | set(l.current_data['精英组']['队伍'])
+    elo = {k: v for k, v in elo.items() if k in valid}
+
+    elo = run_stage("KPL_2026年度总决赛_擂台赛.json", elo)
     return elo
 
 
@@ -148,6 +161,113 @@ def main():
 
     R.append('---')
     R.append('*BO5比分模型：实力差距大→3:0概率高，势均力敌→3:2概率高*')
+
+    # ===== 组内排名预测（蒙特卡洛） =====
+    NUM_SIMS = 1_000_000
+    masters = list(data['大师组']['队伍'])
+    elite = list(data['精英组']['队伍'])
+
+    # 排名统计: {组: {队: {排名: 次数}}}
+    rank_counts = {'大师组': {t: defaultdict(int) for t in masters},
+                   '精英组': {t: defaultdict(int) for t in elite}}
+    # 晋级统计
+    advance = {t: defaultdict(int) for t in masters + elite}  # 直接晋级/突围赛/淘汰
+
+    start = time.time()
+    for _ in range(NUM_SIMS):
+        # 本场积分和净胜分
+        points = {t: 0 for t in masters + elite}
+        netscore = {t: 0 for t in masters + elite}
+
+        for m in data['剩余赛程']:
+            t1, t2 = m['队伍1'], m['队伍2']
+            p1 = elo_win_prob(elo.get(t1, 1500), elo.get(t2, 1500))
+            gap = abs(p1 - 0.5)
+            if gap > 0.15:
+                dist = [0.38, 0.40, 0.22]
+            elif gap > 0.05:
+                dist = [0.28, 0.40, 0.32]
+            else:
+                dist = [0.22, 0.37, 0.41]
+            # 抽样比分
+            r = random.random()
+            winner = t1 if random.random() < p1 else t2
+            # 胜方净胜局
+            cum = 0
+            net = 1
+            for i, d in enumerate(dist):
+                cum += d
+                if r < cum:
+                    net = 3 - i  # 3:0→3, 3:1→2, 3:2→1
+                    break
+            points[winner] += 1
+            netscore[winner] += net
+            loser = t2 if winner == t1 else t1
+            netscore[loser] -= net
+
+        # 组内排名
+        for gname, gteams in [('大师组', masters), ('精英组', elite)]:
+            ranked = sorted(gteams, key=lambda t: (-points[t], -netscore[t]))
+            for rank, t in enumerate(ranked, 1):
+                rank_counts[gname][t][rank] += 1
+                # 晋级规则
+                if gname == '大师组':
+                    if rank <= 4:
+                        advance[t]['直接晋级'] += 1
+                    else:
+                        advance[t]['突围赛'] += 1
+                else:  # 精英组
+                    if rank == 1:
+                        advance[t]['直接晋级'] += 1
+                    elif rank <= 5:
+                        advance[t]['突围赛'] += 1
+                    else:
+                        advance[t]['淘汰'] += 1
+    elapsed = time.time() - start
+
+    R.append('')
+    R.append('## 四、组内最终排名预测')
+    R.append('')
+    R.append(f'蒙特卡洛{NUM_SIMS:,}次模拟36场擂台赛结果')
+    R.append('')
+
+    for gname in ['大师组', '精英组']:
+        gteams = masters if gname == '大师组' else elite
+        R.append(f'### {gname} 排名概率')
+        R.append('')
+        R.append('| 战队 | 第1名 | 第2名 | 第3名 | 第4名 | 第5名 | 第6名 |')
+        R.append('|------|-------|-------|-------|-------|-------|-------|')
+        # 按最可能名次排序显示
+        def avg_rank(t):
+            total = sum(r * c for r, c in rank_counts[gname][t].items())
+            return total / NUM_SIMS
+        for t in sorted(gteams, key=avg_rank):
+            cells = []
+            for r in range(1, 7):
+                p = rank_counts[gname][t][r] / NUM_SIMS * 100
+                if p >= 99.95:
+                    cells.append(f'**{p:.0f}%**')
+                elif p >= 0.5:
+                    cells.append(f'{p:.1f}%')
+                else:
+                    cells.append('--')
+            R.append(f'| {t} | ' + ' | '.join(cells) + ' |')
+        R.append('')
+
+    R.append('### 晋级路径概率')
+    R.append('')
+    R.append('| 战队 | 组别 | 直接晋级淘汰赛 | 突围赛 | 淘汰 |')
+    R.append('|------|------|--------------|--------|------|')
+    for t in masters:
+        d = advance[t]
+        R.append(f'| {t} | 大师组 | {d["直接晋级"]/NUM_SIMS*100:.1f}% | {d["突围赛"]/NUM_SIMS*100:.1f}% | - |')
+    for t in elite:
+        d = advance[t]
+        R.append(f'| {t} | 精英组 | {d["直接晋级"]/NUM_SIMS*100:.1f}% | {d["突围赛"]/NUM_SIMS*100:.1f}% | {d["淘汰"]/NUM_SIMS*100:.1f}% |')
+    R.append('')
+
+    R.append('---')
+    R.append(f'*组内排名：先积分后净胜分。排名模拟{NUM_SIMS:,}次，耗时{elapsed:.0f}秒*')
 
     output = '\n'.join(R)
     out_file = Path(PROJECT_DIR) / '报告' / f'{date.today().strftime("%Y%m%d")}_KPL 2026年度总决赛擂台赛_逐场预测.md'

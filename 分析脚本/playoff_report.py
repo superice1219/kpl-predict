@@ -25,22 +25,26 @@ DATA_DIR = PROJECT_DIR / "数据"
 
 
 def load_context():
-    """加载ELO（继承常规赛）和季后赛JSON"""
-    loader = KPLDataLoader()
-    # ELO从常规赛第三轮继承
-    regular_files = sorted(DATA_DIR.glob("*常规赛第三轮*.json"))
-    if regular_files:
-        loader.load(regular_files[0])
-        elo = loader.compute_elo_ratings()
-    else:
-        elo = {}
-
+    """加载ELO（继承常规赛+季后赛已赛结果）和季后赛JSON"""
     # 季后赛数据
     playoff_file = sorted(DATA_DIR.glob("*季后赛*.json"))
     if not playoff_file:
         raise FileNotFoundError("未找到季后赛JSON")
     with open(playoff_file[0], 'r', encoding='utf-8') as f:
         playoff_data = json.load(f)
+
+    loader = KPLDataLoader()
+    # 基准ELO从常规赛第三轮继承
+    regular_files = sorted(DATA_DIR.glob("*常规赛第三轮*.json"))
+    if regular_files:
+        loader.load(regular_files[0])
+        base_elo = loader.compute_elo_ratings()
+    else:
+        base_elo = {}
+
+    # 将季后赛已赛结果加入ELO计算（用季后赛JSON的initial_elo=常规赛ELO）
+    loader.load(playoff_file[0])
+    elo = loader.compute_elo_ratings(initial_elo=base_elo)
     return elo, playoff_data
 
 

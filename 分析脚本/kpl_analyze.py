@@ -63,8 +63,10 @@ def main():
     print(f"数据文件: {data_file.name}")
     print(f"{'='*60}")
 
-    # 构建队伍→组别映射（动态检测组别）
-    groups = [g for g in GROUPS if g in data and "队伍" in data[g]]
+    # 构建队伍→组别映射（动态检测任意含"队伍"的组别键）
+    SKIP_KEYS = {"赛事", "阶段", "数据日期", "赛制说明", "剩余赛程", "历史比赛结果"}
+    groups = [k for k in data if k not in SKIP_KEYS
+              and isinstance(data[k], dict) and "队伍" in data[k]]
     team_group = {}
     for g in groups:
         for name in data[g]["队伍"]:

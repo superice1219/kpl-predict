@@ -307,10 +307,12 @@ def main():
                 p = rank_counts[gname][t][r] / NUM_SIMS * 100
                 if p >= 99.95:
                     cells.append(f'**{p:.0f}%**')
-                elif p >= 0.5:
-                    cells.append(f'{p:.1f}%')
+                elif p >= 0.05:
+                    cells.append(f'{p:.2f}%')
+                elif p > 0:
+                    cells.append(f'{p:.3f}%')
                 else:
-                    cells.append('--')
+                    cells.append('0%')
             R.append(f'| {t} | ' + ' | '.join(cells) + ' |')
         R.append('')
 

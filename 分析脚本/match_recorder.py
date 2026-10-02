@@ -127,19 +127,44 @@ class Match录入工具:
             return
 
         import urllib.request
+        # 根据赛事名自动选择leagueId
+        competition = self.data.get("赛事", "")
+        if "年度总决赛" in competition:
+            default_lid = "20260004"
+        else:
+            default_lid = "6"  # 夏季赛
+
         try:
             self.root.config(cursor="watch")
             self.root.update()
 
-            url = "https://kplll.online/api/matches?leagueId=6"
-            req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                api_data = json.loads(resp.read().decode('utf-8'))['data']
+            # 先尝试默认leagueId，若阶段不匹配再搜索全部
+            all_data = []
+            for lid in [default_lid, "1", "3", "4", "5", "20260004"]:
+                try:
+                    url = f"https://kplll.online/api/matches?leagueId={lid}"
+                    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        chunk = json.loads(resp.read().decode('utf-8'))['data']
+                    all_data.extend(chunk)
+                    # 检查该league是否有当前阶段
+                    stages_in = {m.get('stageDesc') for m in chunk}
+                    if any(current_stage == s or (s and (current_stage in s or s in current_stage))
+                           for s in stages_in if s):
+                        break  # 找到了就停
+                except Exception:
+                    continue
+
+            api_data = all_data
         except Exception as e:
             messagebox.showerror("同步失败", f"无法连接API:\n{e}")
             return
         finally:
             self.root.config(cursor="")
+
+        if not api_data:
+            messagebox.showerror("同步失败", "API未返回数据")
+            return
 
         # 检查API中是否有对应阶段
         api_stages = {}

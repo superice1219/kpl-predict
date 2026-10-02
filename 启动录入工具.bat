@@ -1,4 +1,4 @@
 @echo off
 cd /d "%~dp0"
-python "·ÖÎö½Å±¾\match_recorder.py"
+python "åˆ†æè„šæœ¬/match_recorder.py"
 pause

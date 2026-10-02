@@ -88,6 +88,43 @@ def main():
     R.append(f'**方法**: ELO（常规赛→季后赛→擂台赛继承）  ')
     R.append('')
 
+    # 已完成比赛 + 当前积分榜
+    history = data.get('历史比赛结果', [])
+    if history:
+        R.append('## 已完成比赛与当前积分')
+        R.append('')
+        R.append('| 日期 | 对阵 | 比分 | 胜者 |')
+        R.append('|------|------|------|------|')
+        for m in history:
+            s1, s2 = map(int, m['比分'].split(':'))
+            w = m['队伍1'] if s1 > s2 else m['队伍2']
+            R.append(f'| {m["日期"]} | {m["队伍1"]} vs {m["队伍2"]} | {m["比分"]} | {w} |')
+        R.append('')
+
+        # 当前积分榜
+        masters_list = data['大师组']['队伍'] + data['精英组']['队伍']
+        cur_pts = {t: 0 for t in masters_list}
+        cur_net = {t: 0 for t in masters_list}
+        for m in history:
+            t1, t2 = m['队伍1'], m['队伍2']
+            s1, s2 = map(int, m['比分'].split(':'))
+            winner = t1 if s1 > s2 else t2
+            loser = t2 if winner == t1 else t1
+            net = abs(s1 - s2)
+            cur_pts[winner] += 1
+            cur_net[winner] += net
+            cur_net[loser] -= net
+
+        for gname, gteams in [('大师组', data['大师组']['队伍']), ('精英组', data['精英组']['队伍'])]:
+            R.append(f'**{gname}当前积分**（已赛{len(history)}场）')
+            R.append('')
+            R.append('| 排名 | 战队 | 积分 | 净胜分 |')
+            R.append('|------|------|------|--------|')
+            ranked = sorted(gteams, key=lambda t: (-cur_pts[t], -cur_net[t]))
+            for i, t in enumerate(ranked, 1):
+                R.append(f'| {i} | {t} | {cur_pts[t]} | {cur_net[t]:+d} |')
+            R.append('')
+
     # ELO评分表
     R.append('## 一、ELO评分')
     R.append('')
@@ -174,10 +211,24 @@ def main():
     advance = {t: defaultdict(int) for t in masters + elite}  # 直接晋级/突围赛/淘汰
 
     start = time.time()
+
+    # 已完成比赛的固定积分/净胜分（从历史结果计算）
+    fixed_points = {t: 0 for t in masters + elite}
+    fixed_netscore = {t: 0 for t in masters + elite}
+    for m in data.get('历史比赛结果', []):
+        t1, t2 = m['队伍1'], m['队伍2']
+        s1, s2 = map(int, m['比分'].split(':'))
+        winner = t1 if s1 > s2 else t2
+        loser = t2 if winner == t1 else t1
+        net = abs(s1 - s2)
+        fixed_points[winner] += 1
+        fixed_netscore[winner] += net
+        fixed_netscore[loser] -= net
+
     for _ in range(NUM_SIMS):
-        # 本场积分、净胜分、胜负关系
-        points = {t: 0 for t in masters + elite}
-        netscore = {t: 0 for t in masters + elite}
+        # 本场积分、净胜分、胜负关系（从已赛结果起始）
+        points = dict(fixed_points)
+        netscore = dict(fixed_netscore)
         h2h_result = {}  # {(win队伍, 输队伍): True}
 
         for m in data['剩余赛程']:

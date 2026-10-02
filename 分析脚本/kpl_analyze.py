@@ -89,20 +89,28 @@ def main():
     else:
         print(f"\n所有比赛已完成。")
 
-    # 季后赛（淘汰制）走专用双败模拟，常规赛走积分排名分析
+    # 分派分析脚本：
+    # - 季后赛/双败淘汰 → playoff_report.py
+    # - 擂台赛/年度总决赛 → finals_prediction.py
+    # - 其他（常规赛）→ quantitative_analysis.py
     stage = data.get("阶段", "")
-    is_playoff = "季后赛" in stage or "淘汰" in json.dumps(data.get("赛制说明", {}), ensure_ascii=False)
+    competition = data.get("赛事", "")
+    is_playoff = "季后赛" in stage
+    is_finals = "年度总决赛" in competition or "擂台赛" in stage
 
     import os
     env = os.environ.copy()
     env['PYTHONIOENCODING'] = 'utf-8'
-    if is_playoff:
+    if is_finals:
+        print("检测到年度总决赛（擂台赛），使用组内排名模拟...")
+        script = SCRIPT_DIR / "finals_prediction.py"
+    elif is_playoff:
         print("检测到淘汰赛制，使用双败淘汰模拟...")
         script = SCRIPT_DIR / "playoff_report.py"
     else:
         script = SCRIPT_DIR / "quantitative_analysis.py"
     cmd = [sys.executable, str(script)]
-    if not is_playoff and len(json_files) >= 2:
+    if not is_playoff and not is_finals and len(json_files) >= 2:
         cmd.append(str(json_files[1]))  # 上一阶段数据文件（ELO继承）
     result = subprocess.run(
         cmd,

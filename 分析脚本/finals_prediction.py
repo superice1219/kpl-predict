@@ -55,12 +55,14 @@ def predict_bo5(t1, t2):
     """BO5比分预测（3胜制）"""
     p1 = elo_win_prob(elo.get(t1, 1500), elo.get(t2, 1500))
     gap = abs(p1 - 0.5)
-    if gap > 0.15:
-        dist = [0.38, 0.40, 0.22]
-    elif gap > 0.05:
-        dist = [0.28, 0.40, 0.32]
-    else:
-        dist = [0.22, 0.37, 0.41]
+    if gap > 0.35:      # 碾压级(胜率>85%): 零封最可能(实测BO5零封率38.3%为最常见比分)
+        dist = [0.48, 0.27, 0.25]
+    elif gap > 0.15:    # 悬殊
+        dist = [0.40, 0.28, 0.32]
+    elif gap > 0.05:    # 中等
+        dist = [0.33, 0.28, 0.39]
+    else:               # 势均力敌
+        dist = [0.24, 0.28, 0.48]
 
     scores = ['3:0', '3:1', '3:2']
     outcomes = []
@@ -235,12 +237,14 @@ def main():
             t1, t2 = m['队伍1'], m['队伍2']
             p1 = elo_win_prob(elo.get(t1, 1500), elo.get(t2, 1500))
             gap = abs(p1 - 0.5)
-            if gap > 0.15:
-                dist = [0.38, 0.40, 0.22]
-            elif gap > 0.05:
-                dist = [0.28, 0.40, 0.32]
-            else:
-                dist = [0.22, 0.37, 0.41]
+            if gap > 0.35:      # 碾压级(胜率>85%): 零封最可能
+                dist = [0.48, 0.27, 0.25]
+            elif gap > 0.15:    # 悬殊
+                dist = [0.40, 0.28, 0.32]
+            elif gap > 0.05:    # 中等
+                dist = [0.33, 0.28, 0.39]
+            else:               # 势均力敌
+                dist = [0.24, 0.28, 0.48]
             # 抽样比分
             r = random.random()
             winner = t1 if random.random() < p1 else t2

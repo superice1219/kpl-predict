@@ -35,15 +35,18 @@ def get_match_outcomes(home_prob):
     """
     gap = abs(home_prob - 0.5)
 
-    if gap > 0.15:      # 实力差距大
-        fav_dist = [0.38, 0.40, 0.22]   # 优势方: 3-0, 3-1, 3-2
-        dog_dist = [0.10, 0.28, 0.62]   # 劣势方(爆冷)
+    if gap > 0.35:      # 碾压级(胜率>85%): 零封最可能
+        fav_dist = [0.48, 0.27, 0.25]   # 优势方: 3-0, 3-1, 3-2
+        dog_dist = [0.06, 0.24, 0.70]   # 劣势方(爆冷)
+    elif gap > 0.15:    # 实力差距大
+        fav_dist = [0.40, 0.28, 0.32]
+        dog_dist = [0.10, 0.28, 0.62]
     elif gap > 0.05:    # 中等差距
-        fav_dist = [0.28, 0.40, 0.32]
+        fav_dist = [0.33, 0.28, 0.39]
         dog_dist = [0.15, 0.33, 0.52]
     else:               # 势均力敌
-        fav_dist = [0.22, 0.37, 0.41]
-        dog_dist = [0.22, 0.37, 0.41]
+        fav_dist = [0.24, 0.28, 0.48]
+        dog_dist = [0.24, 0.28, 0.48]
 
     if home_prob >= 0.5:
         home_dist, away_dist = fav_dist, dog_dist

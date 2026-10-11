@@ -48,7 +48,13 @@ def main():
         print("未找到数据文件")
         return
 
-    data_file = json_files[0]
+    # 支持指定阶段：argv[1] 为 JSON 路径，缺省分析最新文件
+    if len(sys.argv) > 1:
+        data_file = Path(sys.argv[1])
+        if data_file not in json_files:
+            json_files.insert(0, data_file)  # 保证下方继承文件索引查找成立
+    else:
+        data_file = json_files[0]
     with open(data_file, 'r', encoding='utf-8') as f:
         data = json.load(f)
 
@@ -110,8 +116,10 @@ def main():
     else:
         script = SCRIPT_DIR / "quantitative_analysis.py"
     cmd = [sys.executable, str(script)]
-    if not is_playoff and not is_finals and len(json_files) >= 2:
-        cmd.append(str(json_files[1]))  # 上一阶段数据文件（ELO继承）
+    if not is_playoff and not is_finals:
+        idx = json_files.index(data_file)
+        if idx + 1 < len(json_files):
+            cmd.append(str(json_files[idx + 1]))  # 上一阶段数据文件（ELO继承）
     result = subprocess.run(
         cmd,
         capture_output=True, text=True, encoding='utf-8', errors='replace',

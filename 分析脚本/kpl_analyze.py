@@ -49,8 +49,10 @@ def main():
         return
 
     # 支持指定阶段：argv[1] 为 JSON 路径，缺省分析最新文件
+    # 注意统一 resolve，避免 argv 相对路径与 glob 绝对路径比较不相等
     if len(sys.argv) > 1:
-        data_file = Path(sys.argv[1])
+        data_file = Path(sys.argv[1]).resolve()
+        json_files = [f.resolve() for f in json_files]
         if data_file not in json_files:
             json_files.insert(0, data_file)  # 保证下方继承文件索引查找成立
     else:

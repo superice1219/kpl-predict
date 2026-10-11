@@ -36,9 +36,11 @@ class StageAnalyzer:
         root.title("KPL 阶段分析")
         root.geometry("860x560")
         self._running = False
+        self._proc = None
         self.json_files = []
         self._build()
         self.refresh_stages()
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def _build(self):
         top = ttk.Frame(self.root, padding=8)
@@ -99,7 +101,11 @@ class StageAnalyzer:
         self.btn_run.configure(state="disabled")
         target = self.json_files[idx]
         self._emit_log("=== 分析阶段: %s ===\n" % target.name)
-        threading.Thread(target=self._run_analysis, args=(target,), daemon=True).start()
+        try:
+            threading.Thread(target=self._run_analysis, args=(target,), daemon=True).start()
+        except RuntimeError:
+            self._running = False
+            self.btn_run.configure(state="normal")
 
     def _emit_log(self, text):
         """线程安全：调度到主线程写日志；窗口已关闭时静默忽略"""
@@ -125,12 +131,22 @@ class StageAnalyzer:
                 text=True, encoding="utf-8", errors="replace",
                 env=env, cwd=str(PROJECT_DIR), bufsize=1,
             )
+            self._proc = proc
             for line in proc.stdout:
                 self._emit_log(line)
             code = proc.wait()
             self._finish(code)
         except Exception as exc:  # 进程创建失败等异常路径，确保按钮复位
             self._finish(1, "[错误] %s\n" % exc)
+
+    def on_close(self):
+        """关闭窗口：若分析仍在运行，先终止子进程避免半途状态"""
+        if self._running and self._proc is not None:
+            try:
+                self._proc.terminate()
+            except OSError:
+                pass
+        self.root.destroy()
 
     def _finish(self, code, extra=""):
         def _done():

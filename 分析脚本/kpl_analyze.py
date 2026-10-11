@@ -54,7 +54,8 @@ def main():
         data_file = Path(sys.argv[1]).resolve()
         json_files = [f.resolve() for f in json_files]
         if data_file not in json_files:
-            json_files.insert(0, data_file)  # 保证下方继承文件索引查找成立
+            print(f"指定的数据文件不在 数据/ 目录: {data_file}")
+            return
     else:
         data_file = json_files[0]
     with open(data_file, 'r', encoding='utf-8') as f:
@@ -139,6 +140,7 @@ def main():
         print("\n分析完成！")
     else:
         print(f"\n分析脚本报错：\n{result.stderr}")
+        sys.exit(1)  # 失败不更新快照，下次重试仍能检测到这些比赛
 
     # 保存快照
     save_snapshot(current_history, data_file.name)

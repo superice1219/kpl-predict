@@ -180,8 +180,10 @@ def main():
     data_file = json_files[0]
     if len(sys.argv) > 2:  # argv[2] 显式指定分析对象（kpl_analyze 选择阶段时传入）
         specified = Path(sys.argv[2])
-        if specified.exists():
-            data_file = specified
+        if not specified.is_file():
+            print(f"指定的数据文件无效: {specified}")
+            return
+        data_file = specified
     data = loader.load(data_file)
     # 动态检测组别（S/A/B组、胜者组/败者组等任意含"队伍"的键）
     SKIP_KEYS = {"赛事", "阶段", "数据日期", "赛制说明", "剩余赛程", "历史比赛结果"}

@@ -55,18 +55,19 @@ def predict_bo5(t1, t2):
     """BO5比分预测（3胜制）"""
     p1 = elo_win_prob(elo.get(t1, 1500), elo.get(t2, 1500))
     gap = abs(p1 - 0.5)
-    dist, _ = score_weights(gap)
+    fav_dist, dog_dist = score_weights(gap)
+    strong_dist, weak_dist = (fav_dist, dog_dist) if p1 >= 0.5 else (dog_dist, fav_dist)
 
     scores = ['3:0', '3:1', '3:2']
     outcomes = []
     if p1 >= 0.5:
         for i in range(3):
-            outcomes.append((f'{t1} {scores[i]} {t2}', dist[i] * p1))
-            outcomes.append((f'{t2} {scores[i]} {t1}', dist[i] * (1 - p1)))
+            outcomes.append((f'{t1} {scores[i]} {t2}', strong_dist[i] * p1))
+            outcomes.append((f'{t2} {scores[i]} {t1}', weak_dist[i] * (1 - p1)))
     else:
         for i in range(3):
-            outcomes.append((f'{t2} {scores[i]} {t1}', dist[i] * (1 - p1)))
-            outcomes.append((f'{t1} {scores[i]} {t2}', dist[i] * p1))
+            outcomes.append((f'{t2} {scores[i]} {t1}', strong_dist[i] * (1 - p1)))
+            outcomes.append((f'{t1} {scores[i]} {t2}', weak_dist[i] * p1))
     best_label, best_prob = max(outcomes, key=lambda x: x[1])
     return p1, max(p1, 1 - p1), best_label, best_prob, outcomes
 
@@ -230,11 +231,13 @@ def main():
             t1, t2 = m['队伍1'], m['队伍2']
             p1 = elo_win_prob(elo.get(t1, 1500), elo.get(t2, 1500))
             gap = abs(p1 - 0.5)
-            dist, _ = score_weights(gap)
             # 抽样比分
             r = random.random()
             winner = t1 if random.random() < p1 else t2
             loser = t2 if winner == t1 else t1
+            # 强方赢用优势方分布，弱方爆冷用劣势方分布
+            fav_dist, dog_dist = score_weights(gap)
+            dist = fav_dist if winner == (t1 if p1 >= 0.5 else t2) else dog_dist
             h2h_result[(winner, loser)] = True
             # 胜方净胜局
             cum = 0

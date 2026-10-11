@@ -120,6 +120,8 @@ def main():
         idx = json_files.index(data_file)
         if idx + 1 < len(json_files):
             cmd.append(str(json_files[idx + 1]))  # 上一阶段数据文件（ELO继承）
+        if data_file != json_files[0]:
+            cmd.append(str(data_file))  # 指定分析对象（缺省为最新文件）
     result = subprocess.run(
         cmd,
         capture_output=True, text=True, encoding='utf-8', errors='replace',

@@ -20,68 +20,9 @@ if sys.platform == 'win32':
 DATA_DIR = Path("数据")
 OUTPUT_DIR = Path("报告")
 
-# ====== ELO评分系统 ======
-def elo_win_prob(elo_a, elo_b):
-    """A队获胜概率"""
-    return 1 / (1 + 10 ** ((elo_b - elo_a) / 400))
-
-
-# ====== 比分先验权重（锚点线性插值，C0连续） ======
-# 锚点: (gap, 优势方权重[3:0,3:1,3:2], 劣势方爆冷权重)
-# 全局均值以历史 94 场 BO5 实测分布(38.3%/27.7%/29.8%)为锚,
-# 端点编码设计意图: 势均力敌→3:2最常见; 碾压→3:0最可能; 爆冷→打满五局占七成
-_WEIGHT_ANCHORS = [
-    (0.00, (0.24, 0.28, 0.48), (0.24, 0.28, 0.48)),
-    (0.10, (0.30, 0.28, 0.42), (0.18, 0.28, 0.54)),
-    (0.25, (0.42, 0.28, 0.30), (0.10, 0.27, 0.63)),
-    (0.45, (0.48, 0.27, 0.25), (0.05, 0.25, 0.70)),
-]
-
-
-def score_weights(gap):
-    """按实力差 gap=|胜率-0.5| 线性插值比分先验权重。
-
-    返回 (fav_weights, dog_weights)，各为 (3:0, 3:1, 3:2) 元组。
-    C0 连续无档位跳变；每组权重和恒为 1；
-    3:0 随 gap 单调升、3:2 单调降、3:1 近似恒定(0.25~0.28)。
-    """
-    if gap <= _WEIGHT_ANCHORS[0][0]:
-        first = _WEIGHT_ANCHORS[0]
-        return first[1], first[2]
-    for k in range(len(_WEIGHT_ANCHORS) - 1):
-        g0, fav0, dog0 = _WEIGHT_ANCHORS[k]
-        g1, fav1, dog1 = _WEIGHT_ANCHORS[k + 1]
-        if g0 <= gap <= g1:
-            t = (gap - g0) / (g1 - g0)
-            fav = tuple(a + (b - a) * t for a, b in zip(fav0, fav1))
-            dog = tuple(a + (b - a) * t for a, b in zip(dog0, dog1))
-            return fav, dog
-    last = _WEIGHT_ANCHORS[-1]
-    return last[1], last[2]
-
-
-# ====== BO5比分概率分布 ======
-def get_match_outcomes(home_prob):
-    """
-    根据队伍1胜率返回6种结果的概率分布:
-    队伍1胜3-0, 3-1, 3-2; 队伍2胜3-0, 3-1, 3-2
-    优势方赢球更可能出现大比分，劣势方爆冷更可能3-2
-    """
-    gap = abs(home_prob - 0.5)
-    fav_dist, dog_dist = score_weights(gap)
-
-    if home_prob >= 0.5:
-        home_dist, away_dist = fav_dist, dog_dist
-    else:
-        home_dist, away_dist = dog_dist, fav_dist
-
-    outcomes = []
-    for i, net in enumerate([3, 2, 1]):
-        outcomes.append({"home_net": net, "away_net": -net, "prob": home_prob * home_dist[i]})
-    for i, net in enumerate([3, 2, 1]):
-        outcomes.append({"home_net": -net, "away_net": net, "prob": (1 - home_prob) * away_dist[i]})
-
-    return outcomes
+# ====== 赛前胜率与比分先验模型 ======
+# 统一放在 elo_engine，供预测与 ELO 结算共用；此处保持原名可用（finals_prediction 等依赖）
+from elo_engine import elo_win_prob, get_match_outcomes, match_delta, score_weights  # noqa: E402,F401
 
 
 # ====== 胜负关系解析 ======
@@ -236,13 +177,15 @@ def main():
 
     # ELO评分（继承上一阶段ELO，再逐场更新）
     prev_elo = None
+    prev_streaks = None
     if len(sys.argv) > 1:
         prev_file = Path(sys.argv[1])
         if prev_file.exists():
             prev_loader = KPLDataLoader()
             prev_loader.load(prev_file)
             prev_elo = prev_loader.compute_elo_ratings()
-    elo = loader.compute_elo_ratings(initial_elo=prev_elo)
+            prev_streaks = prev_loader.last_streaks
+    elo = loader.compute_elo_ratings(initial_elo=prev_elo, initial_streaks=prev_streaks)
 
     # 各组排名顺序（用于3+人并列tiebreaker）
     rank_order = {}
@@ -372,18 +315,15 @@ def main():
                         if chosen["away_net"] > 0:
                             t["积分"] += 1
 
-                # 更新ELO（比分差距 + 爆冷加成）
-                if chosen["home_net"] > 0:
-                    winner, loser = m["home"], m["away"]
-                else:
-                    winner, loser = m["away"], m["home"]
-                margin = abs(chosen["home_net"])
-                margin_mult = {3: 1.5, 2: 1.0, 1: 0.6}.get(margin, 1.0)
-                upset = abs(1.0 - p)
-                K = 32 * (1 + upset * 2) * margin_mult
-                delta = K * (1.0 - p)
-                path_elo[winner] += delta
-                path_elo[loser] -= delta
+                # 更新ELO（逐局得分率口径，与 elo_engine 同一公式）
+                # 路径内不追爆冷连击放大：模拟中比分是随机抽的，且这里每路径要跑千万次
+                net = chosen["home_net"]
+                games = 6 - abs(net)
+                home_maps = int((games + net) / 2)
+                delta, _ = match_delta(path_elo[m["home"]], path_elo[m["away"]],
+                                       home_maps, games - home_maps)
+                path_elo[m["home"]] += delta
+                path_elo[m["away"]] -= delta
 
             for g in groups:
                 ranked = apply_h2h_tiebreaker(sim[g], h2h[g], rank_order[g])
@@ -400,7 +340,7 @@ def main():
     r(f"")
     r(f"**数据日期**: {data['数据日期']}  ")
     r(f"**报告日期**: {date.today().isoformat()}  ")
-    r(f"**计算方法**: 动态ELO（含比分差距+爆冷加成） + {method_name}  ")
+    r(f"**计算方法**: 动态ELO（逐局得分率；基线含爆冷连击放大，模拟路径内不加成） + {method_name}  ")
     r(f"**剩余比赛**: {len(match_list)}场  ")
     r(f"")
 
@@ -625,7 +565,9 @@ def main():
         r(f"")
 
     r(f"---")
-    r(f"*动态ELO：继承上一阶段ELO，比分差距（3:0×1.5 / 3:1×1.0 / 3:2×0.6）+ 爆冷加成（K最高×3）*")
+    r(f"*动态ELO：继承上一阶段ELO；每场变化 = 32×(实际小局胜数 − 总局数×预期小局胜率)，"
+      f"预期小局胜率按'极限x:1'夹紧；爆冷（赛前胜率≥0.65 的优势方输球）连击达 3 次起放大，"
+      f"连击仅同一赛事内累计*")
     r(f"*蒙特卡洛路径内ELO演化：每场赛后更新双方ELO，连胜队伍状态动量更强*")
     r(f"*{method_name}*")
 

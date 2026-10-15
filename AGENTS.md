@@ -13,6 +13,7 @@ KPL Pridict/
 ├── AGENTS.md                        # Codex 项目指引（本文件）
 ├── README.md                        # 使用说明
 ├── 启动录入工具.bat                  # 双击启动录入工具
+├── 启动爆冷阈值工具.bat              # 双击启动爆冷阈值调节工具（只读）
 ├── 源数据/                          # 赛程截图等原始资料
 ├── 数据/                            # 结构化 JSON 数据（核心，只维护队伍名单+赛果）
 │   ├── 2026夏季赛_常规赛第二轮.json
@@ -21,7 +22,9 @@ KPL Pridict/
 │   ├── KPL_2026年度总决赛_擂台赛.json
 │   └── .分析快照.json               # 增量分析快照（自动生成，已 gitignore）
 ├── 分析脚本/                        # Python 分析工具（仅标准库，无第三方依赖）
+│   ├── elo_engine.py                # ELO结算引擎 + 比分先验模型（预测与结算共用一处口径）
 │   ├── data_loader.py               # 核心：数据加载 + compute_standings + compute_elo_ratings
+│   ├── upset_threshold_tool.py      # 爆冷阈值/连击口径调节工具（tkinter，只读）
 │   ├── kpl_analyze.py               # 增量分析入口（自动检测数据变化并分派引擎）
 │   ├── quantitative_analysis.py     # 常规赛：ELO + 全排列/蒙特卡洛排名概率
 │   ├── playoff_report.py            # 季后赛：双败淘汰模拟
@@ -63,6 +66,7 @@ standings = loader.compute_standings()          # 自动计算各组积分榜
 matches = loader.get_remaining_matches()        # 获取剩余赛程
 h2h = loader.get_h2h_records()                  # 获取各组胜负关系
 ratings = loader.compute_elo_ratings()          # 动态 ELO 评分
+streaks = loader.last_streaks                   # 本阶段结束时的爆冷连击状态（跨阶段继承用）
 ```
 
 ## 分析方法要点
@@ -74,7 +78,7 @@ ratings = loader.compute_elo_ratings()          # 动态 ELO 评分
 | ≥10 | >6000万 | 蒙特卡洛模拟（路径内 ELO 演化） |
 
 ### 动态 ELO
-起点 1500 + 组别加成（大师/S组+100，精英/A组 0，B组-100）。逐场更新，比分乘数：横扫 ×1.5、标准 ×1.0、险胜 ×0.6；爆冷时 K 值放大。ELO 跨阶段（常规赛→季后赛→年度总决赛）合并式继承。
+起点 1500 + 组别加成（S组+100，A组 0，B组-100）。逐场按"实际小局得分 vs 预期小局得分"更新（不看输赢）：预期小局胜率由比分先验模型推出并按"极限 x:1"夹紧（BO5 → [1/4,3/4]、BO7 → [1/5,4/5]），每场变化 = 32×(实际小局胜数 − 总局数×预期小局胜率)，双方零和——优势方 3:0 加分、3:1 约零变动、3:2 减分。爆冷（赛前胜率≥0.65 的优势方输球）连击达 3 次起放大（×1.3 起，封顶 ×2.2），连击仅同一赛事内累计。ELO 与连击跨阶段（常规赛→季后赛→年度总决赛）合并式继承；公式与参数集中在 `elo_engine.py`，调参用 `upset_threshold_tool.py`。
 
 ### 排名排序规则
 积分 → 净胜分 → 两两胜负关系(H2H) → 组内战绩（多人循环） → 加赛

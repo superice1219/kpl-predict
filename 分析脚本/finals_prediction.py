@@ -23,29 +23,30 @@ from quantitative_analysis import elo_win_prob, score_weights
 
 def build_elo():
     """ELO链: 第二轮 → 第三轮 → 季后赛 → 擂台赛（合并字典，队伍不因中间缺席丢失）"""
-    merged = {}
+    state = (None, None)  # (ELO字典, 爆冷连击状态)
 
-    def run_stage(filename, prev):
+    def run_stage(filename, state):
+        prev_elo, prev_streaks = state
         loader = KPLDataLoader()
         loader.load(DATA_DIR / filename)
-        stage_elo = loader.compute_elo_ratings(initial_elo=prev)
+        stage_elo = loader.compute_elo_ratings(initial_elo=prev_elo,
+                                               initial_streaks=prev_streaks)
         # 合并：缺席本阶段的队伍保留之前ELO
-        result = dict(prev) if prev else {}
-        result.update(stage_elo)
-        return result
+        merged = dict(prev_elo) if prev_elo else {}
+        merged.update(stage_elo)
+        return merged, loader.last_streaks
 
-    elo = run_stage("2026夏季赛_常规赛第二轮.json", None)
-    elo = run_stage("KPL_2026夏季赛_常规赛第三轮.json", elo)
-    elo = run_stage("KPL_2026夏季赛_季后赛.json", elo)
+    state = run_stage("2026夏季赛_常规赛第二轮.json", state)
+    state = run_stage("KPL_2026夏季赛_常规赛第三轮.json", state)
+    state = run_stage("KPL_2026夏季赛_季后赛.json", state)
 
     # 只保留擂台赛参赛的12支队伍（合并字典会带入其他队）
     l = KPLDataLoader()
     l.load(DATA_DIR / "KPL_2026年度总决赛_擂台赛.json")
     valid = set(l.current_data['大师组']['队伍']) | set(l.current_data['精英组']['队伍'])
-    elo = {k: v for k, v in elo.items() if k in valid}
+    state = ({k: v for k, v in state[0].items() if k in valid}, state[1])
 
-    elo = run_stage("KPL_2026年度总决赛_擂台赛.json", elo)
-    return elo
+    return run_stage("KPL_2026年度总决赛_擂台赛.json", state)[0]
 
 
 elo = build_elo()

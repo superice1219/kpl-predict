@@ -35,16 +35,18 @@ def load_context():
 
     loader = KPLDataLoader()
     # 基准ELO从常规赛第三轮继承
+    base_streaks = None
     regular_files = sorted(DATA_DIR.glob("*常规赛第三轮*.json"))
     if regular_files:
         loader.load(regular_files[0])
         base_elo = loader.compute_elo_ratings()
+        base_streaks = loader.last_streaks
     else:
         base_elo = {}
 
     # 将季后赛已赛结果加入ELO计算（用季后赛JSON的initial_elo=常规赛ELO）
     loader.load(playoff_file[0])
-    elo = loader.compute_elo_ratings(initial_elo=base_elo)
+    elo = loader.compute_elo_ratings(initial_elo=base_elo, initial_streaks=base_streaks)
     return elo, playoff_data
 
 

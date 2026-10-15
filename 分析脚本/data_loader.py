@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import Dict, List, Any, Optional
 
+from elo_engine import EloEngine
+
 class KPLDataLoader:
     """KPL数据加载器"""
 
@@ -177,11 +179,17 @@ class KPLDataLoader:
         standings = self.compute_standings()
         return standings[group]
 
-    def compute_elo_ratings(self, initial_elo: Dict[str, float] = None) -> Dict[str, float]:
+    def compute_elo_ratings(self, initial_elo: Dict[str, float] = None,
+                            initial_streaks: Dict[str, Any] = None) -> Dict[str, float]:
         """
-        从比赛历史逐场更新ELO评分。
-        爆冷时K值更大，ELO变动更多。
+        从比赛历史逐场更新ELO评分（逐局得分率口径，公式见 elo_engine.py）。
+
+        不看输赢，只看实际小局得分相对预期小局胜率的偏差：
+        优势方 3:0 加分、3:1 约零变动、3:2 减分，劣势方对称；爆冷连击达到门槛后放大。
+
         initial_elo: 继承上一阶段的ELO（跨阶段使用）
+        initial_streaks: 继承上一阶段的爆冷连击状态（带赛事名）；赛事不同会自动清零
+        本阶段结束后的连击状态存于 self.last_streaks，供下一阶段继续继承
         """
         if not self.current_data:
             raise ValueError("请先加载数据")
@@ -194,27 +202,25 @@ class KPLDataLoader:
                 team_group[name] = g
 
         group_bonus = {'S组': 100, 'A组': 0, 'B组': -100}
-        if initial_elo:
-            elo = {}
-            for g in groups:
-                for name in self.current_data[g]['队伍']:
-                    elo[name] = initial_elo.get(name, 1500 + group_bonus.get(g, 0))
-        else:
-            elo = {name: 1500 + group_bonus.get(g, 0)
-                   for g in groups for name in self.current_data[g]['队伍']}
+        default_elo = {}
+        for g in groups:
+            for name in self.current_data[g]['队伍']:
+                default_elo[name] = (initial_elo or {}).get(name, 1500 + group_bonus.get(g, 0))
 
-        matches = sorted(self.current_data.get('历史比赛结果', []),
-                         key=lambda m: m.get('日期', ''))
+        # 连击只在同一赛事内累计：赛事换了就重新计数
+        event = self.current_data.get('赛事', '')
+        streaks = {}
+        if initial_streaks and initial_streaks.get('赛事') == event:
+            streaks = initial_streaks.get('队伍', {})
 
-        # 记录初始ELO（赛前基准）
-        pre_elo = dict(elo)
+        engine = EloEngine(elo=default_elo, streaks=streaks)
+        for name, value in default_elo.items():
+            engine.seed(name, value)
 
-        matches = sorted(self.current_data.get('历史比赛结果', []),
-                         key=lambda m: m.get('日期', ''))
-
-        for m in matches:
+        for m in sorted(self.current_data.get('历史比赛结果', []),
+                        key=lambda m: m.get('日期', '')):
             t1, t2 = m.get('队伍1', ''), m.get('队伍2', '')
-            if t1 not in elo or t2 not in elo:
+            if t1 not in engine.elo or t2 not in engine.elo:
                 continue
 
             scores = m['比分'].split(':')
@@ -222,21 +228,15 @@ class KPLDataLoader:
             if s1 == s2:
                 continue
 
-            winner = t1 if s1 > s2 else t2
-            loser = t2 if s1 > s2 else t1
+            engine.settle(t1, t2, s1, s2, m.get('日期', ''), event,
+                          self.current_data.get('阶段', ''))
 
-            # 比分差距
-            margin = abs(s1 - s2)
-            margin_mult = {3: 1.5, 2: 1.0, 1: 0.6}.get(margin, 1.0)
-
-            e_winner = 1 / (1 + 10 ** ((elo[loser] - elo[winner]) / 400))
-            upset = abs(1.0 - e_winner)
-            K = 32 * (1 + upset * 2) * margin_mult
-
-            elo[winner] += K * (1.0 - e_winner)
-            elo[loser] -= K * (1.0 - e_winner)
-
-        return elo
+        # 只保留仍有连击的队伍，避免跨阶段传递无用状态
+        self.last_streaks = {
+            '赛事': event,
+            '队伍': {t: list(v) for t, v in engine.streaks.items() if v != [0, 0]},
+        }
+        return dict(engine.elo)
 
     def get_h2h_records(self) -> Dict[str, Dict]:
         """获取各组的胜负关系记录"""

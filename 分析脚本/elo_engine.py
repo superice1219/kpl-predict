@@ -17,6 +17,8 @@ KPL 评分与比分模型（预测与结算共用同一处口径）
   BO7 的 4:1 理论零点是 0.8，而模型期望的上确界约 0.796，所以 4:1 是接近 0 的
   小幅加分（约 +3 分），不是精确零点。
 - 每场变化 = K_MAP × (实际小局胜数 − 总局数 × p_map)，双方零和
+- 碾压折扣：被看好的一方"超额赢球"（通常是横扫）时，正变化再乘 w(ΔELO)，
+  ΔELO ≤ 300 不打折、≥ 600 折到 0.1；爆冷（劣势方赢）的奖励不打折
 - 爆冷 = 赛前胜率≥UPSET_THRESHOLD 的优势方输球；连续 STREAK_TRIGGER 次起放大，
   倍率 = 1 + STREAK_STEP × (连击 − STREAK_TRIGGER + 1)，封顶 STREAK_CAP，双方对称施加
 - 连击只在同一赛事内累计（赛事边界由调用方负责重置），口径两种：
@@ -37,6 +39,11 @@ UPSET_THRESHOLD = 0.65   # 爆冷阈值：赛前胜率≥此值的优势方输�
 STREAK_TRIGGER = 3       # 连击达到此次数起开始放大
 STREAK_STEP = 0.3        # 连击每多一次，倍率增加多少
 STREAK_CAP = 2.2         # 倍率封顶
+
+# 碾压折扣（只作用于"被看好一方的正变化"）
+STEAMROLL_START = 300.0  # ELO 差 ≤ 300：不打折
+STEAMROLL_END = 600.0    # ELO 差 ≥ 600：打到底
+STEAMROLL_FLOOR = 0.1    # 折扣下限
 
 # 连击口径（决定"连续三次"怎么算）
 STREAK_MODE_STRICT = "strict"  # 严格连续：中间出现任何非爆冷场次就清零
@@ -125,18 +132,33 @@ def expected_map_prob(p1: float, n_win: int = 3) -> float:
     return min(max(e_maps / e_games, lo), hi)
 
 
+def steamroll_weight(elo_gap: float) -> float:
+    """碾压折扣系数：ELO 差越大，被看好一方超额赢球的加分越少。"""
+    if elo_gap <= STEAMROLL_START:
+        return 1.0
+    if elo_gap >= STEAMROLL_END:
+        return STEAMROLL_FLOOR
+    t = (elo_gap - STEAMROLL_START) / (STEAMROLL_END - STEAMROLL_START)
+    return 1.0 - (1.0 - STEAMROLL_FLOOR) * t
+
+
 def match_delta(e1: float, e2: float, s1: int, s2: int,
                 mult: float = 1.0, k_map: float = K_MAP) -> Tuple[float, float]:
     """逐局结算一场比赛，返回 (队伍1变化, 队伍2变化)，双方零和。
 
     不看输赢，只看实际小局得分相对预期小局胜率的偏差：
     优势方 3:0 加分、3:1 约等于零变动、3:2 反而减分；劣势方对称。
+    被看好的一方若本场为正变化（通常是横扫），再按 ELO 差打"碾压折扣"；
+    劣势方爆冷所得不打折。
     """
     if s1 == s2:
         return 0.0, 0.0
     p1 = elo_win_prob(e1, e2)
     p_map = expected_map_prob(p1, max(s1, s2))
     d1 = mult * k_map * (s1 - (s1 + s2) * p_map)
+    fav_delta = d1 if p1 >= 0.5 else -d1
+    if fav_delta > 0:
+        d1 *= steamroll_weight(abs(e1 - e2))
     return d1, -d1
 
 

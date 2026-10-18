@@ -43,7 +43,7 @@ def match_key(m):
 def main():
     # 找最新JSON
     json_files = sorted(DATA_DIR.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
-    json_files = [f for f in json_files if ".分析快照" not in f.name]
+    json_files = [f for f in json_files if not f.name.startswith(".")]
     if not json_files:
         print("未找到数据文件")
         return

@@ -11,7 +11,7 @@ from datetime import date
 from itertools import product
 from collections import defaultdict
 from pathlib import Path
-from data_loader import KPLDataLoader
+from data_loader import KPLDataLoader, format_elo_delta, summarize_elo_changes
 
 # Windows终端UTF-8输出
 if sys.platform == 'win32':
@@ -136,7 +136,7 @@ def main():
     # 加载最新数据文件
     loader = KPLDataLoader()
     json_files = sorted(DATA_DIR.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
-    json_files = [f for f in json_files if "分析快照" not in f.name]
+    json_files = [f for f in json_files if not f.name.startswith(".")]
     if not json_files:
         print("未找到数据文件")
         return
@@ -186,6 +186,11 @@ def main():
             prev_elo = prev_loader.compute_elo_ratings()
             prev_streaks = prev_loader.last_streaks
     elo = loader.compute_elo_ratings(initial_elo=prev_elo, initial_streaks=prev_streaks)
+
+    # 与上次输出的 ELO 对比（快照由上次生成报告时写入）
+    prev_snapshot = loader.load_previous_elo()
+    prev_elo = prev_snapshot.get('ELO', {})
+    prev_label = f"{prev_snapshot.get('数据日期', '')} {prev_snapshot.get('阶段', '')}".strip()
 
     # 各组排名顺序（用于3+人并列tiebreaker）
     rank_order = {}
@@ -347,13 +352,19 @@ def main():
     # ---- ELO评分 ----
     r(f"## 一、ELO评分")
     r(f"")
-    r(f"| 组别 | 战队 | 战绩 | ELO评分 | 净胜分 |")
-    r(f"|------|------|------|---------|--------|")
+    r(f"| 组别 | 战队 | 战绩 | ELO评分 | 较上次 | 净胜分 |")
+    r(f"|------|------|------|---------|--------|--------|")
     for g in groups:
         for t in computed[g]:
             name = t["战队"]
             record = f"{t['胜']}W-{t['负']}L"
-            r(f"| {g} | {name} | {record} | {elo[name]:.0f} | {t['净胜分']:+d} |")
+            r(f"| {g} | {name} | {record} | {elo[name]:.0f} "
+              f"| {format_elo_delta(elo[name], prev_elo.get(name))} | {t['净胜分']:+d} |")
+    r(f"")
+    if prev_label:
+        r(f"> 较上次输出（{prev_label}）：{summarize_elo_changes(elo, prev_elo)}  ")
+    else:
+        r(f"> 较上次输出：本次没有可对比的历史快照（首次分析或快照已清空）  ")
     r(f"")
     r(f"> ELO公式: 1500 + (胜率-0.5)×600 + 净胜分×20 + 组别加成(S:+100, A:0, B:-100)")
     r(f"")
@@ -583,6 +594,10 @@ def main():
     with open(output_file, 'w', encoding='utf-8') as f:
         f.write(output)
     print(f"\n报告已保存: {output_file}")
+    try:
+        loader.save_elo_snapshot(elo)
+    except OSError as exc:
+        print(f"警告: ELO 快照写入失败，下次报告将无法对比（{exc}）")
 
 
 if __name__ == "__main__":

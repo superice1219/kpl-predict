@@ -71,7 +71,7 @@ class Match录入工具:
 
     def scan_files(self):
         json_files = sorted(DATA_DIR.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
-        json_files = [f for f in json_files if "分析快照" not in f.name]
+        json_files = [f for f in json_files if not f.name.startswith(".")]
         self.file_list = json_files
         names = [f.name for f in json_files]
         self.combo_file["values"] = names

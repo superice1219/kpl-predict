@@ -17,7 +17,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
 DATA_DIR = PROJECT_DIR / "数据"
 sys.path.insert(0, str(SCRIPT_DIR))
-from data_loader import KPLDataLoader
+from data_loader import KPLDataLoader, format_elo_delta, summarize_elo_changes
 from quantitative_analysis import elo_win_prob, score_weights
 
 
@@ -77,6 +77,13 @@ def main():
     with open(DATA_DIR / "KPL_2026年度总决赛_擂台赛.json", 'r', encoding='utf-8') as f:
         data = json.load(f)
 
+    # 与上次输出的 ELO 对比（快照由上次生成报告时写入）
+    state_loader = KPLDataLoader(str(DATA_DIR))
+    state_loader.load(DATA_DIR / "KPL_2026年度总决赛_擂台赛.json")
+    prev_snapshot = state_loader.load_previous_elo()
+    prev_elo = prev_snapshot.get('ELO', {})
+    prev_label = f"{prev_snapshot.get('数据日期', '')} {prev_snapshot.get('阶段', '')}".strip()
+
     R = []
     R.append('# KPL 2026年度总决赛 擂台赛 - 逐场比分预测')
     R.append('')
@@ -125,12 +132,17 @@ def main():
     # ELO评分表
     R.append('## 一、ELO评分')
     R.append('')
-    R.append('| 队伍 | 组别 | ELO |')
-    R.append('|------|------|-----|')
+    R.append('| 队伍 | 组别 | ELO | 较上次 |')
+    R.append('|------|------|-----|--------|')
     masters = set(data['大师组']['队伍'])
     for t, e in sorted(elo.items(), key=lambda x: -x[1]):
         g = '大师组' if t in masters else '精英组'
-        R.append(f'| {t} | {g} | {e:.0f} |')
+        R.append(f'| {t} | {g} | {e:.0f} | {format_elo_delta(e, prev_elo.get(t))} |')
+    R.append('')
+    if prev_label:
+        R.append(f'> 较上次输出（{prev_label}）：{summarize_elo_changes(elo, prev_elo)}  ')
+    else:
+        R.append('> 较上次输出：本次没有可对比的历史快照（首次分析或快照已清空）  ')
     R.append('')
 
     # 逐场预测（按日期分组）
@@ -381,6 +393,10 @@ def main():
     with open(out_file, 'w', encoding='utf-8') as f:
         f.write(output)
     print(f'报告已保存: {out_file}')
+    try:
+        state_loader.save_elo_snapshot(elo)
+    except OSError as exc:
+        print(f'警告: ELO 快照写入失败，下次报告将无法对比（{exc}）')
 
 
 if __name__ == "__main__":

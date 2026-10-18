@@ -4,6 +4,7 @@ KPL数据分析工具 - 基于JSON数据的标准接口
 """
 
 import json
+from datetime import date
 from pathlib import Path
 from typing import Dict, List, Any, Optional
 
@@ -18,7 +19,7 @@ class KPLDataLoader:
 
     def load_latest(self) -> Dict[str, Any]:
         """加载最新的赛事数据"""
-        json_files = list(self.data_dir.glob("*.json"))
+        json_files = [f for f in self.data_dir.glob("*.json") if not f.name.startswith(".")]
         if not json_files:
             raise FileNotFoundError(f"在 {self.data_dir} 目录中未找到JSON数据文件")
 
@@ -238,6 +239,34 @@ class KPLDataLoader:
         }
         return dict(engine.elo)
 
+    # ====== 上次输出的 ELO 快照（报告里做"较上次"对比） ======
+    def load_previous_elo(self) -> Dict[str, Any]:
+        """读取上次输出保存的 ELO 快照；没有或文件损坏时返回空字典"""
+        try:
+            with open(self.data_dir / '.ELO快照.json', 'r', encoding='utf-8') as f:
+                payload = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(payload, dict) or not isinstance(payload.get('ELO'), dict):
+            return {}
+        return payload
+
+    def save_elo_snapshot(self, elo: Dict[str, float]):
+        """保存本次输出的 ELO，供下次报告对比"""
+        if not self.current_data:
+            raise ValueError("请先加载数据")
+        matches = self.current_data.get('历史比赛结果', [])
+        latest = max((m.get('日期', '') for m in matches), default='')
+        payload = {
+            '数据日期': latest or self.current_data.get('数据日期', ''),
+            '赛事': self.current_data.get('赛事', ''),
+            '阶段': self.current_data.get('阶段', ''),
+            '分析日期': date.today().isoformat(),
+            'ELO': {t: round(v, 1) for t, v in elo.items()},
+        }
+        with open(self.data_dir / '.ELO快照.json', 'w', encoding='utf-8') as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+
     def get_h2h_records(self) -> Dict[str, Dict]:
         """获取各组的胜负关系记录"""
         if not self.current_data:
@@ -296,6 +325,34 @@ class KPLDataLoader:
         for match in matches:
             print(f"{match['日期']:<12} {match['时间']:<8} {match['组别']:<8} "
                   f"{match['队伍1']:<18} {match['队伍2']:<18} {match['状态']:<10}")
+
+
+def format_elo_delta(current: float, previous: Optional[float]) -> str:
+    """报告里的"较上次"单元格：无历史为 —，四舍五入到整数后为 0 时显示 0"""
+    if previous is None:
+        return '—'
+    d = round(current - previous)
+    return f"{d:+d}" if d else '0'
+
+
+def summarize_elo_changes(elo: Dict[str, float], prev_elo: Dict[str, float]) -> str:
+    """生成"较上次输出"的一行摘要；没有共同队伍时返回空串"""
+    diffs = {t: round(elo[t] - prev_elo[t]) for t in elo if t in prev_elo}
+    if not diffs:
+        return ''
+    up = sum(1 for d in diffs.values() if d > 0)
+    down = sum(1 for d in diffs.values() if d < 0)
+    best = max(diffs.items(), key=lambda x: x[1])
+    worst = min(diffs.items(), key=lambda x: x[1])
+    if best[1] == 0 and worst[1] == 0:
+        return f"全部 {len(diffs)} 队 ELO 未变"
+    parts = []
+    if best[1] > 0:
+        parts.append(f"最大上升 {best[0]} {best[1]:+.0f}")
+    if worst[1] < 0:
+        parts.append(f"最大下降 {worst[0]} {worst[1]:+.0f}")
+    return (f"上升 {up} / 下降 {down} / 持平 {len(diffs) - up - down}；"
+            + "，".join(parts))
 
 
 def main():

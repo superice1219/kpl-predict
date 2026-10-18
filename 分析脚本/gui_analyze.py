@@ -70,7 +70,7 @@ class StageAnalyzer:
         if DATA_DIR.exists():
             files = []
             for p in DATA_DIR.glob("*.json"):
-                if ".分析快照" in p.name:
+                if p.name.startswith("."):
                     continue
                 try:
                     files.append((p.stat().st_mtime, p))

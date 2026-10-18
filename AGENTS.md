@@ -20,7 +20,8 @@ KPL Pridict/
 │   ├── KPL_2026夏季赛_常规赛第三轮.json
 │   ├── KPL_2026夏季赛_季后赛.json
 │   ├── KPL_2026年度总决赛_擂台赛.json
-│   └── .分析快照.json               # 增量分析快照（自动生成，已 gitignore）
+│   ├── .分析快照.json               # 增量分析快照（自动生成，已 gitignore）
+│   └── .ELO快照.json                # 上次输出的 ELO（报告"较上次"列用，已 gitignore）
 ├── 分析脚本/                        # Python 分析工具（仅标准库，无第三方依赖）
 │   ├── elo_engine.py                # ELO结算引擎 + 比分先验模型（预测与结算共用一处口径）
 │   ├── data_loader.py               # 核心：数据加载 + compute_standings + compute_elo_ratings

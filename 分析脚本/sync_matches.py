@@ -123,7 +123,7 @@ def main():
     # 从现有JSON继承队伍分组（如果存在）
     existing_files = sorted(DATA_DIR.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
     for ef in existing_files:
-        if "分析快照" in ef.name:
+        if ef.name.startswith("."):
             continue
         try:
             with open(ef, 'r', encoding='utf-8') as f:

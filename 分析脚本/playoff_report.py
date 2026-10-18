@@ -17,7 +17,7 @@ if sys.platform == 'win32':
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from data_loader import KPLDataLoader
+from data_loader import KPLDataLoader, format_elo_delta, summarize_elo_changes
 from quantitative_analysis import elo_win_prob
 
 NUM_SIMS = 1_000_000
@@ -33,7 +33,7 @@ def load_context():
     with open(playoff_file[0], 'r', encoding='utf-8') as f:
         playoff_data = json.load(f)
 
-    loader = KPLDataLoader()
+    loader = KPLDataLoader(str(DATA_DIR))
     # 基准ELO从常规赛第三轮继承
     base_streaks = None
     regular_files = sorted(DATA_DIR.glob("*常规赛第三轮*.json"))
@@ -47,11 +47,16 @@ def load_context():
     # 将季后赛已赛结果加入ELO计算（用季后赛JSON的initial_elo=常规赛ELO）
     loader.load(playoff_file[0])
     elo = loader.compute_elo_ratings(initial_elo=base_elo, initial_streaks=base_streaks)
-    return elo, playoff_data
+    return elo, playoff_data, loader
 
 
 def main():
-    elo, data = load_context()
+    elo, data, state_loader = load_context()
+
+    # 与上次输出的 ELO 对比（快照由上次生成报告时写入）
+    prev_snapshot = state_loader.load_previous_elo()
+    prev_elo = prev_snapshot.get('ELO', {})
+    prev_label = f"{prev_snapshot.get('数据日期', '')} {prev_snapshot.get('阶段', '')}".strip()
 
     # 已完成比赛的真实结果（按日期排序）
     history = sorted(data.get("历史比赛结果", []), key=lambda m: m.get("日期", ""))
@@ -156,10 +161,15 @@ def main():
 
     R.append('## 一、ELO评分（继承常规赛第三轮）')
     R.append('')
-    R.append('| 队伍 | ELO |')
-    R.append('|------|-----|')
+    R.append('| 队伍 | ELO | 较上次 |')
+    R.append('|------|-----|--------|')
     for team, e in sorted(elo.items(), key=lambda x: -x[1]):
-        R.append(f'| {team} | {e:.0f} |')
+        R.append(f'| {team} | {e:.0f} | {format_elo_delta(e, prev_elo.get(team))} |')
+    R.append('')
+    if prev_label:
+        R.append(f'> 较上次输出（{prev_label}）：{summarize_elo_changes(elo, prev_elo)}  ')
+    else:
+        R.append('> 较上次输出：本次没有可对比的历史快照（首次分析或快照已清空）  ')
     R.append('')
 
     R.append('## 二、夺冠概率')
@@ -218,6 +228,10 @@ def main():
     with open(out_file, 'w', encoding='utf-8') as f:
         f.write(output)
     print(f'报告已保存: {out_file}')
+    try:
+        state_loader.save_elo_snapshot(elo)
+    except OSError as exc:
+        print(f'警告: ELO 快照写入失败，下次报告将无法对比（{exc}）')
 
     print('\n夺冠概率:')
     for team, cnt in sorted(champion.items(), key=lambda x: -x[1]):

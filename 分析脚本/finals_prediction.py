@@ -92,8 +92,9 @@ def main():
     R.append(f'**方法**: ELO（常规赛→季后赛→擂台赛继承）  ')
     R.append('')
 
-    # 已完成比赛 + 当前积分榜
-    history = data.get('历史比赛结果', [])
+    # 已完成比赛 + 当前积分榜（本报告只统计擂台赛，突围赛另行处理）
+    history = [m for m in data.get('历史比赛结果', []) if m.get('组别') != '突围赛']
+    remaining = [m for m in data.get('剩余赛程', []) if m.get('组别') != '突围赛']
     if history:
         R.append('## 已完成比赛与当前积分')
         R.append('')
@@ -151,7 +152,7 @@ def main():
 
     # 按日期分组
     by_date = defaultdict(list)
-    for m in data['剩余赛程']:
+    for m in remaining:
         by_date[m['日期']].append(m)
 
     for d in sorted(by_date.keys()):
@@ -171,7 +172,7 @@ def main():
     R.append('')
     # 找实力最接近和最悬殊的
     matchups = []
-    for m in data['剩余赛程']:
+    for m in remaining:
         t1, t2 = m['队伍1'], m['队伍2']
         p1 = elo_win_prob(elo.get(t1, 1500), elo.get(t2, 1500))
         matchups.append((abs(p1 - 0.5), m, p1))
@@ -224,7 +225,7 @@ def main():
     # 已完成比赛的固定积分/净胜分（从历史结果计算）
     fixed_points = {t: 0 for t in masters + elite}
     fixed_netscore = {t: 0 for t in masters + elite}
-    for m in data.get('历史比赛结果', []):
+    for m in history:
         t1, t2 = m['队伍1'], m['队伍2']
         s1, s2 = map(int, m['比分'].split(':'))
         winner = t1 if s1 > s2 else t2
@@ -240,7 +241,7 @@ def main():
         netscore = dict(fixed_netscore)
         h2h_result = {}  # {(win队伍, 输队伍): True}
 
-        for m in data['剩余赛程']:
+        for m in remaining:
             t1, t2 = m['队伍1'], m['队伍2']
             p1 = elo_win_prob(elo.get(t1, 1500), elo.get(t2, 1500))
             gap = abs(p1 - 0.5)

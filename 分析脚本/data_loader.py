@@ -76,7 +76,7 @@ class KPLDataLoader:
         if not self.current_data:
             raise ValueError("请先加载数据")
 
-        SKIP_KEYS = {'赛事', '阶段', '数据日期', '赛制说明', '剩余赛程', '历史比赛结果'}
+        SKIP_KEYS = {'赛事', '阶段', '数据日期', '赛制说明', '剩余赛程', '历史比赛结果', '突围赛'}
         groups = [k for k in self.current_data if k not in SKIP_KEYS and isinstance(self.current_data[k], dict) and '队伍' in self.current_data[k]]
 
         # 1. 队伍→组别映射（来自各组队伍列表，不依赖比赛的组别标签）
@@ -95,6 +95,8 @@ class KPLDataLoader:
         # 2. 计算战绩 + 记录胜负关系
 
         for m in self.current_data['历史比赛结果']:
+            if m.get('组别') == '突围赛':
+                continue  # 淘汰赛不计积分榜
             home, away = m['队伍1'], m['队伍2']
             g_h = team_group.get(home)
             g_a = team_group.get(away)
@@ -195,7 +197,7 @@ class KPLDataLoader:
         if not self.current_data:
             raise ValueError("请先加载数据")
 
-        SKIP_KEYS = {'赛事', '阶段', '数据日期', '赛制说明', '剩余赛程', '历史比赛结果'}
+        SKIP_KEYS = {'赛事', '阶段', '数据日期', '赛制说明', '剩余赛程', '历史比赛结果', '突围赛'}
         groups = [k for k in self.current_data if k not in SKIP_KEYS and isinstance(self.current_data[k], dict) and '队伍' in self.current_data[k]]
         team_group = {}
         for g in groups:
@@ -272,7 +274,7 @@ class KPLDataLoader:
         if not self.current_data:
             raise ValueError("请先加载数据")
 
-        SKIP_KEYS = {'赛事', '阶段', '数据日期', '赛制说明', '剩余赛程', '历史比赛结果'}
+        SKIP_KEYS = {'赛事', '阶段', '数据日期', '赛制说明', '剩余赛程', '历史比赛结果', '突围赛'}
         groups = [k for k in self.current_data if k not in SKIP_KEYS and isinstance(self.current_data[k], dict) and '队伍' in self.current_data[k]]
         team_group = {}
         for g in groups:
@@ -281,6 +283,8 @@ class KPLDataLoader:
 
         h2h = {g: {} for g in groups}
         for m in self.current_data['历史比赛结果']:
+            if m.get('组别') == '突围赛':
+                continue  # 淘汰赛不计积分榜与胜负关系
             home, away = m['队伍1'], m['队伍2']
             g_h = team_group.get(home)
             g_a = team_group.get(away)

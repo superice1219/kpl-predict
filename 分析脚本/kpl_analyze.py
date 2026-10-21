@@ -73,7 +73,7 @@ def main():
     print(f"{'='*60}")
 
     # 构建队伍→组别映射（动态检测任意含"队伍"的组别键）
-    SKIP_KEYS = {"赛事", "阶段", "数据日期", "赛制说明", "剩余赛程", "历史比赛结果"}
+    SKIP_KEYS = {"赛事", "阶段", "数据日期", "赛制说明", "剩余赛程", "历史比赛结果", "突围赛"}
     groups = [k for k in data if k not in SKIP_KEYS
               and isinstance(data[k], dict) and "队伍" in data[k]]
     team_group = {}

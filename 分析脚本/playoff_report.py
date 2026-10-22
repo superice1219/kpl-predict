@@ -6,7 +6,6 @@ KPL季后赛预测报告生成器 - 双败淘汰赛
 import sys
 import time
 import json
-import random
 from pathlib import Path
 from collections import defaultdict
 from datetime import date
@@ -18,7 +17,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from data_loader import KPLDataLoader, format_elo_delta, summarize_elo_changes
-from quantitative_analysis import elo_win_prob
+from tournament import summer_playoff_double_elim
 
 NUM_SIMS = 1_000_000
 DATA_DIR = PROJECT_DIR / "数据"
@@ -74,71 +73,14 @@ def main():
         winner = m["队伍1"] if int(s1) > int(s2) else m["队伍2"]
         real[(m["队伍1"], m["队伍2"])] = winner
 
-    def get_real_or_simulate(t1, t2):
-        """有真实结果用真实，否则模拟"""
-        if (t1, t2) in real:
-            return real[(t1, t2)]
-        if (t2, t1) in real:
-            return real[(t2, t1)]
-        p = elo_win_prob(elo.get(t1, 1500), elo.get(t2, 1500))
-        return t1 if random.random() < p else t2
-
-    def simulate():
-        """双败淘汰完整模拟（已完成轮次用真实结果）"""
-        s1, s2, s3, s4 = '重庆狼队', '广州TTG', '北京JDG', '长沙TES.A'
-        a1, a2, a3, a4 = '上海EDG.M', '南通Hero久竞', '济南RW侠', '杭州LGD.NBW'
-        s5, s6 = '北京WB', '成都AG超玩会'
-
-        # 败者组第一轮（真实结果自动生效）
-        l1_w = get_real_or_simulate(a1, a4)
-        l2_w = get_real_or_simulate(a2, a3)
-        # 胜者组第一轮
-        w1_w = get_real_or_simulate(s1, s4)
-        w1_l = s4 if w1_w == s1 else s1
-        w2_w = get_real_or_simulate(s2, s3)
-        w2_l = s3 if w2_w == s2 else s2
-        # 败者组第二轮（S5/S6加入）
-        l3_w = get_real_or_simulate(s5, l1_w)
-        l4_w = get_real_or_simulate(s6, l2_w)
-        # 败者组第三轮
-        l5_w = get_real_or_simulate(w1_l, l3_w)
-        l6_w = get_real_or_simulate(w2_l, l4_w)
-        # 胜者组决赛
-        wf_w = get_real_or_simulate(w1_w, w2_w)
-        wf_l = w2_w if wf_w == w1_w else w1_w
-        # 败者组半决赛
-        lsf_w = get_real_or_simulate(l5_w, l6_w)
-        # 败者组决赛
-        lf_w = get_real_or_simulate(wf_l, lsf_w)
-        # 总决赛
-        champ = get_real_or_simulate(wf_w, lf_w)
-        return {
-            'champ': champ, 'wb_final_w': wf_w, 'lb_final_w': lf_w,
-            'wb_r1': {w1_w, w2_w},
-            'lb_round3': {l5_w, l6_w},
-            'lb_round2': {s5, s6, l1_w, l2_w},
-            'lb_round1': {a1, a2, a3, a4},
-        }
-
-    champion = defaultdict(int)
-    finalist = defaultdict(int)
-    wb_r1 = defaultdict(int)
-    lb_round3 = defaultdict(int)
-    lb_round2 = defaultdict(int)
-
     start = time.time()
-    for _ in range(NUM_SIMS):
-        r = simulate()
-        champion[r['champ']] += 1
-        finalist[r['wb_final_w']] += 1
-        finalist[r['lb_final_w']] += 1
-        for t in r['wb_r1']:
-            wb_r1[t] += 1
-        for t in r['lb_round3']:
-            lb_round3[t] += 1
-        for t in r['lb_round2']:
-            lb_round2[t] += 1
+    result = summer_playoff_double_elim(elo, real, NUM_SIMS)
     elapsed = time.time() - start
+    champion = defaultdict(int, result["champ"])
+    finalist = defaultdict(int, result["finalist"])
+    wb_r1 = defaultdict(int, result["wb_r1"])
+    lb_round3 = defaultdict(int, result["lb_round3"])
+    lb_round2 = defaultdict(int, result["lb_round2"])
 
     R = []
     R.append('# KPL 2026夏季赛 季后赛预测分析')

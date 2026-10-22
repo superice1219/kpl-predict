@@ -23,6 +23,9 @@ KPL Pridict/
 │   ├── .分析快照.json               # 增量分析快照（自动生成，已 gitignore）
 │   └── .ELO快照.json                # 上次输出的 ELO（报告"较上次"列用，已 gitignore）
 ├── 分析脚本/                        # Python 分析工具（仅标准库，无第三方依赖）
+│   ├── predictor.py                 # 第一层：按赛制（BO1/BO3/BO5/BO7）预测比分
+│   ├── tournament.py                # 第二层：排名 / 单败 / 双败规则
+│   ├── tournament_demo.py           # 虚拟 8 队单败/双败测试（生成两份测试报告）
 │   ├── elo_engine.py                # ELO结算引擎 + 比分先验模型（预测与结算共用一处口径）
 │   ├── data_loader.py               # 核心：数据加载 + compute_standings + compute_elo_ratings
 │   ├── upset_threshold_tool.py      # 爆冷阈值/连击口径调节工具（tkinter，只读）
@@ -78,7 +81,12 @@ streaks = loader.last_streaks                   # 本阶段结束时的爆冷连
 | 剩余场次 | 组合数 | 方法 |
 |----------|--------|------|
 | ≤9 | ≤1008万 | 全排列（精确） |
-| ≥10 | >6000万 | 蒙特卡洛模拟（路径内 ELO 演化） |
+| ≥10 | >6000万 | 蒙特卡洛模拟（固定当前 ELO） |
+
+### 预测的两层结构
+- **第一层 `predictor.py`**：`series_outcomes` / `predict_series` / `sample_series`，按 BO1/BO3/BO5/BO7 给出比分概率（BO5 复用 `elo_engine.score_weights`，BO7 用独立 4 档锚点）
+- **第二层 `tournament.py`**：`rank_arena`（积分→净胜→加赛）、`single_elim_advancement`（突围赛单败，固定对阵精确计算）、`summer_playoff_double_elim`（季后赛双败）
+- 报告脚本只负责取数、调用两层、渲染；新增赛制时先扩展这两层，不要在报告里另写一套分布
 
 ### 动态 ELO
 起点 1500 + 组别加成（S组+100，A组 0，B组-100）。逐场按"实际小局得分 vs 预期小局得分"更新（不看输赢）：预期小局胜率由比分先验模型推出并按"极限 x:1"夹紧（BO5 → [1/4,3/4]、BO7 → [1/5,4/5]），每场变化 = 32×(实际小局胜数 − 总局数×预期小局胜率)，双方零和——优势方 3:0 加分、3:1 约零变动、3:2 减分。被看好一方的**正**变化再按碾压折扣递减（ELO 差 ≤300 不打折、400 ×0.7、500 ×0.4、≥600 ×0.1；负变化与爆冷奖励不打折）。爆冷（赛前胜率≥0.65 的优势方输球）连击达 3 次起放大（×1.3 起，封顶 ×2.2），连击仅同一赛事内累计。ELO 与连击跨阶段（常规赛→季后赛→年度总决赛）合并式继承；公式与参数集中在 `elo_engine.py`，调参用 `upset_threshold_tool.py`。

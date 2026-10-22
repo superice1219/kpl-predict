@@ -20,6 +20,7 @@ DATA_DIR = PROJECT_DIR / "数据"
 sys.path.insert(0, str(SCRIPT_DIR))
 from data_loader import KPLDataLoader
 from quantitative_analysis import elo_win_prob
+from predictor import predict_series
 
 NUM_SIMS = 1_000_000
 
@@ -41,32 +42,17 @@ def w(a, b):
 
 
 def predict_score(t1, t2):
-    """BO7比分预测（4胜制）"""
-    p1 = elo_win_prob(elo[t1], elo[t2])
-    gap = abs(p1 - 0.5)
-    if gap > 0.15:
-        dist = [0.25, 0.30, 0.25, 0.20]
-    elif gap > 0.05:
-        dist = [0.15, 0.25, 0.30, 0.30]
-    else:
-        dist = [0.08, 0.20, 0.32, 0.40]
-
-    scores = ['4:0', '4:1', '4:2', '4:3']
+    """BO7比分预测（4胜制）——统一走 predictor 第一层"""
+    pred = predict_series(elo[t1], elo[t2], 7)
     outcomes = []
-    if p1 >= 0.5:
-        # t1是优势方: t1赢用scores[i]，t2赢时t1得分的局数=3-i（镜像）
-        for i in range(4):
-            outcomes.append((f'{t1} {scores[i]} {t2}', dist[i] * p1))
-            outcomes.append((f'{t2} {scores[i]} {t1}', dist[i] * (1 - p1)))
-    else:
-        # t2是优势方
-        for i in range(4):
-            outcomes.append((f'{t2} {scores[i]} {t1}', dist[i] * (1 - p1)))
-            outcomes.append((f'{t1} {scores[i]} {t2}', dist[i] * p1))
-
+    for o in pred["outcomes"]:
+        a, b = o["score"]
+        label = f'{t1} {a}:{b} {t2}' if o["winner"] == "a" else f'{t2} {b}:{a} {t1}'
+        outcomes.append((label, o["prob"]))
+    winner = t1 if pred["p_a"] >= 0.5 else t2
+    p_fav = max(pred["p_a"], pred["p_b"])
     best_label, best_prob = max(outcomes, key=lambda x: x[1])
-    winner = t1 if p1 >= 0.5 else t2
-    return winner, max(p1, 1 - p1), best_label, best_prob, outcomes
+    return winner, p_fav, best_label, best_prob, outcomes
 
 
 def main():

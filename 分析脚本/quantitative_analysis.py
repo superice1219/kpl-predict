@@ -22,7 +22,7 @@ OUTPUT_DIR = Path("报告")
 
 # ====== 赛前胜率与比分先验模型 ======
 # 统一放在 elo_engine，供预测与 ELO 结算共用；此处保持原名可用（finals_prediction 等依赖）
-from elo_engine import elo_win_prob, get_match_outcomes, match_delta, score_weights  # noqa: E402,F401
+from elo_engine import elo_win_prob, get_match_outcomes, score_weights  # noqa: E402,F401
 
 
 # ====== 胜负关系解析 ======
@@ -226,7 +226,7 @@ def main():
         method_name = f"全排列精确计算（{total_combos:,}种组合）"
         use_mc = False
     else:
-        method_name = f"蒙特卡洛模拟（10,000,000次，路径内ELO演化）"
+        method_name = f"蒙特卡洛模拟（10,000,000次，固定当前ELO）"
         use_mc = True
 
     print(f"KPL 2026夏季赛 排名预测 - {method_name}")
@@ -273,7 +273,7 @@ def main():
                 ranked = apply_h2h_tiebreaker(sim[g], h2h[g], rank_order[g])
                 record_ranks(ranked, rank_probs, promo_counts, g, combo_prob, promo_rules)
     else:
-        # 蒙特卡洛模拟（路径内ELO演化：每场赛后更新双方ELO，体现状态动量）
+        # 蒙特卡洛模拟（固定当前 ELO：所有剩余场次都用分析当下的 ELO 预测）
         import random
         NUM_SIMS = 10_000_000
 
@@ -287,17 +287,14 @@ def main():
             return outcome_cache[key]
 
         for _ in range(NUM_SIMS):
-            # 路径内ELO（继承当前ELO，随比赛演化）
-            path_elo = dict(elo)
-
             sim = {}
             for g in groups:
                 sim[g] = [{"战队": t["战队"], "积分": t["积分"], "净胜分": t["净胜分"]}
                            for t in current[g]]
 
             for m in match_list:
-                # 用当前路径ELO计算胜率
-                p = elo_win_prob(path_elo[m["home"]], path_elo[m["away"]])
+                # 固定使用分析当下的赛前胜率
+                p = m["elo_prob"]
                 outcomes = get_outcomes_cached(p)
 
                 r = random.random()
@@ -320,16 +317,6 @@ def main():
                         if chosen["away_net"] > 0:
                             t["积分"] += 1
 
-                # 更新ELO（逐局得分率口径，与 elo_engine 同一公式）
-                # 路径内不追爆冷连击放大：模拟中比分是随机抽的，且这里每路径要跑千万次
-                net = chosen["home_net"]
-                games = 6 - abs(net)
-                home_maps = int((games + net) / 2)
-                delta, _ = match_delta(path_elo[m["home"]], path_elo[m["away"]],
-                                       home_maps, games - home_maps)
-                path_elo[m["home"]] += delta
-                path_elo[m["away"]] -= delta
-
             for g in groups:
                 ranked = apply_h2h_tiebreaker(sim[g], h2h[g], rank_order[g])
                 record_ranks(ranked, rank_probs, promo_counts, g, 1.0 / NUM_SIMS, promo_rules)
@@ -345,7 +332,7 @@ def main():
     r(f"")
     r(f"**数据日期**: {data['数据日期']}  ")
     r(f"**报告日期**: {date.today().isoformat()}  ")
-    r(f"**计算方法**: 动态ELO（逐局得分率；基线含爆冷连击放大，模拟路径内不加成） + {method_name}  ")
+    r(f"**计算方法**: 动态ELO（逐局得分率；基线含爆冷连击放大，模拟中固定当前ELO） + {method_name}  ")
     r(f"**剩余比赛**: {len(match_list)}场  ")
     r(f"")
 
@@ -579,7 +566,7 @@ def main():
     r(f"*动态ELO：继承上一阶段ELO；每场变化 = 32×(实际小局胜数 − 总局数×预期小局胜率)，"
       f"预期小局胜率按'极限x:1'夹紧；爆冷（赛前胜率≥0.65 的优势方输球）连击达 3 次起放大，"
       f"连击仅同一赛事内累计*")
-    r(f"*蒙特卡洛路径内ELO演化：每场赛后更新双方ELO，连胜队伍状态动量更强*")
+    r(f"*蒙特卡洛模拟固定使用分析当下的 ELO，不随模拟路径演化*")
     r(f"*{method_name}*")
 
     # 输出

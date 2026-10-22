@@ -4,7 +4,6 @@ KPL年度总决赛（擂台赛）逐场比分预测
 """
 import sys
 import json
-import random
 import time
 from pathlib import Path
 from collections import defaultdict
@@ -18,7 +17,9 @@ PROJECT_DIR = SCRIPT_DIR.parent
 DATA_DIR = PROJECT_DIR / "数据"
 sys.path.insert(0, str(SCRIPT_DIR))
 from data_loader import KPLDataLoader, format_elo_delta, summarize_elo_changes
-from quantitative_analysis import elo_win_prob, score_weights
+from predictor import pick_outcome, predict_series, series_outcomes
+from tournament import rank_arena, single_elim_advancement
+from quantitative_analysis import elo_win_prob
 
 
 def build_elo():
@@ -53,24 +54,15 @@ elo = build_elo()
 
 
 def predict_bo5(t1, t2):
-    """BO5比分预测（3胜制）"""
-    p1 = elo_win_prob(elo.get(t1, 1500), elo.get(t2, 1500))
-    gap = abs(p1 - 0.5)
-    fav_dist, dog_dist = score_weights(gap)
-    strong_dist, weak_dist = (fav_dist, dog_dist) if p1 >= 0.5 else (dog_dist, fav_dist)
-
-    scores = ['3:0', '3:1', '3:2']
+    """BO5比分预测（3胜制）——统一走 predictor 第一层"""
+    pred = predict_series(elo.get(t1, 1500), elo.get(t2, 1500), 5)
     outcomes = []
-    if p1 >= 0.5:
-        for i in range(3):
-            outcomes.append((f'{t1} {scores[i]} {t2}', strong_dist[i] * p1))
-            outcomes.append((f'{t2} {scores[i]} {t1}', weak_dist[i] * (1 - p1)))
-    else:
-        for i in range(3):
-            outcomes.append((f'{t2} {scores[i]} {t1}', strong_dist[i] * (1 - p1)))
-            outcomes.append((f'{t1} {scores[i]} {t2}', weak_dist[i] * p1))
+    for o in pred["outcomes"]:
+        a, b = o["score"]
+        label = f'{t1} {a}:{b} {t2}' if o["winner"] == "a" else f'{t2} {b}:{a} {t1}'
+        outcomes.append((label, o["prob"]))
     best_label, best_prob = max(outcomes, key=lambda x: x[1])
-    return p1, max(p1, 1 - p1), best_label, best_prob, outcomes
+    return pred["p_a"], max(pred["p_a"], pred["p_b"]), best_label, best_prob, outcomes
 
 
 def main():
@@ -235,112 +227,52 @@ def main():
         fixed_netscore[winner] += net
         fixed_netscore[loser] -= net
 
+    # 固定 ELO 下，剩余赛程的比分分布只需算一次（100 万次模拟的热路径）
+    remaining_outcomes = [
+        series_outcomes(elo.get(m['队伍1'], 1500), elo.get(m['队伍2'], 1500), 5)
+        for m in remaining
+    ]
+    bo1_cache = {}
+
     for _ in range(NUM_SIMS):
         # 本场积分、净胜分、胜负关系（从已赛结果起始）
         points = dict(fixed_points)
         netscore = dict(fixed_netscore)
         h2h_result = {}  # {(win队伍, 输队伍): True}
 
-        for m in remaining:
+        for m, outcomes in zip(remaining, remaining_outcomes):
             t1, t2 = m['队伍1'], m['队伍2']
-            p1 = elo_win_prob(elo.get(t1, 1500), elo.get(t2, 1500))
-            gap = abs(p1 - 0.5)
-            # 抽样比分
-            r = random.random()
-            winner = t1 if random.random() < p1 else t2
-            loser = t2 if winner == t1 else t1
-            # 强方赢用优势方分布，弱方爆冷用劣势方分布
-            fav_dist, dog_dist = score_weights(gap)
-            dist = fav_dist if winner == (t1 if p1 >= 0.5 else t2) else dog_dist
+            side, (m1, m2) = pick_outcome(outcomes)
+            winner, loser = (t1, t2) if side == "a" else (t2, t1)
+            net = abs(m1 - m2)
             h2h_result[(winner, loser)] = True
-            # 胜方净胜局
-            cum = 0
-            net = 1
-            for i, d in enumerate(dist):
-                cum += d
-                if r < cum:
-                    net = 3 - i  # 3:0→3, 3:1→2, 3:2→1
-                    break
             points[winner] += 1
             netscore[winner] += net
             netscore[loser] -= net
 
         # 组内排名（先积分，后净胜分；同分同净胜按官方加赛规则）
         def bo1_winner(x, y):
-            """BO1加赛：按ELO胜率抽签"""
-            px = elo_win_prob(elo.get(x, 1500), elo.get(y, 1500))
-            return x if random.random() < px else y
-
-        def resolve_tie(block):
-            """官方加赛规则，返回排好序的block"""
-            n = len(block)
-            if n == 1:
-                return block
-            if n == 2:
-                # 1场BO1，胜者排名更高
-                w = bo1_winner(block[0], block[1])
-                l = block[1] if w == block[0] else block[0]
-                return [w, l]
-            if n == 3:
-                # BO1单循环，若仍循环则再来一轮，直到分出胜负
-                for _ in range(50):  # 防死循环上限
-                    wins_count = {t: 0 for t in block}
-                    for a in range(3):
-                        for b in range(a + 1, 3):
-                            w = bo1_winner(block[a], block[b])
-                            wins_count[w] += 1
-                    # 若果有明确的1/2/3（或1胜2负分层）
-                    order = sorted(block, key=lambda t: -wins_count[t])
-                    if wins_count[order[0]] == 2 or wins_count[order[2]] == 0:
-                        return order  # 分出胜负
-                    # 否则循环(各1胜1负)，继续下一轮
-                return order  # 兜底
-            if n == 4:
-                # 抽签分两组BO1；两组胜者决1-2名；两组败者决3-4名
-                shuffled = block[:]
-                random.shuffle(shuffled)
-                g1, g2 = shuffled[:2], shuffled[2:]
-                w1 = bo1_winner(g1[0], g1[1])
-                l1 = g1[1] if w1 == g1[0] else g1[0]
-                w2 = bo1_winner(g2[0], g2[1])
-                l2 = g2[1] if w2 == g2[0] else g2[0]
-                # 胜者组决赛(1-2名)
-                first = bo1_winner(w1, w2)
-                second = w2 if first == w1 else w1
-                # 败者组决赛(3-4名)
-                third = bo1_winner(l1, l2)
-                fourth = l2 if third == l1 else l1
-                return [first, second, third, fourth]
-            # 5-6人（理论上不会出现，兜底：继续加赛）
-            return block
+            """BO1加赛：按第一层比分模型抽样"""
+            outs = bo1_cache.get((x, y))
+            if outs is None:
+                outs = series_outcomes(elo.get(x, 1500), elo.get(y, 1500), 1)
+                bo1_cache[(x, y)] = outs
+            side, _ = pick_outcome(outs)
+            return x if side == "a" else y
 
         for gname, gteams in [('大师组', masters), ('精英组', elite)]:
-            ranked = sorted(gteams, key=lambda t: (-points[t], -netscore[t]))
-            i = 0
-            while i < len(ranked):
-                j = i + 1
-                while j < len(ranked) \
-                      and points[ranked[j]] == points[ranked[i]] \
-                      and netscore[ranked[j]] == netscore[ranked[i]]:
-                    j += 1
-
-                block = ranked[i:j]
-                if len(block) > 1:
-                    block = resolve_tie(block)
-
-                for k, t in enumerate(block):
-                    pos = i + 1 + k
-                    rank_counts[gname][t][pos] += 1
-                    if gname == '大师组':
-                        advance[t]['直接晋级' if pos <= 4 else '突围赛'] += 1
+            ranked = rank_arena(gteams, points, netscore, bo1_winner)
+            for pos, t in enumerate(ranked, 1):
+                rank_counts[gname][t][pos] += 1
+                if gname == '大师组':
+                    advance[t]['直接晋级' if pos <= 4 else '突围赛'] += 1
+                else:
+                    if pos <= 1:
+                        advance[t]['直接晋级'] += 1
+                    elif pos <= 5:
+                        advance[t]['突围赛'] += 1
                     else:
-                        if pos <= 1:
-                            advance[t]['直接晋级'] += 1
-                        elif pos <= 5:
-                            advance[t]['突围赛'] += 1
-                        else:
-                            advance[t]['淘汰'] += 1
-                i = j
+                        advance[t]['淘汰'] += 1
     elapsed = time.time() - start
 
     R.append('')
@@ -385,6 +317,52 @@ def main():
         d = advance[t]
         R.append(f'| {t} | 精英组 | {d["直接晋级"]/NUM_SIMS*100:.1f}% | {d["突围赛"]/NUM_SIMS*100:.1f}% | {d["淘汰"]/NUM_SIMS*100:.1f}% |')
     R.append('')
+
+    # ====== 突围赛（BO7 单败，数据并入本 JSON）======
+    playin = []
+    for m in data.get('历史比赛结果', []):
+        if m.get('组别') == '突围赛':
+            playin.append(dict(m, 状态='已结束'))
+    for m in data.get('剩余赛程', []):
+        if m.get('组别') == '突围赛':
+            playin.append(m)
+    playin.sort(key=lambda m: (m.get('日期', ''), m.get('时间', '')))
+
+    if playin:
+        completed = {}
+        for m in playin:
+            if m.get('比分'):
+                s1, s2 = map(int, m['比分'].split(':'))
+                completed[frozenset((m['队伍1'], m['队伍2']))] = m['队伍1'] if s1 > s2 else m['队伍2']
+        playin_res = single_elim_advancement(
+            [(m['队伍1'], m['队伍2']) for m in playin], elo, 7, completed)
+
+        R.append('## 五、突围赛预测')
+        R.append('')
+        R.append('BO7 单败，胜者晋级淘汰赛；已完成场次用真实结果。')
+        R.append('')
+        R.append('| 日期 | 对阵 | 胜率 | 最可能比分 | 状态 |')
+        R.append('|------|------|------|-----------|------|')
+        for row, m in zip(playin_res['matches'], playin):
+            if row['winner']:
+                R.append(f'| {m.get("日期","")} | {row["t1"]} vs {row["t2"]} | — | — '
+                         f'| 已结束（{row["winner"]} {m.get("比分","")} 晋级） |')
+            else:
+                best = row['best']
+                a, b = best['score']
+                label = (f'{row["t1"]} {a}:{b} {row["t2"]}' if best['winner'] == 'a'
+                         else f'{row["t2"]} {b}:{a} {row["t1"]}')
+                R.append(f'| {m.get("日期","")} | {row["t1"]} vs {row["t2"]} '
+                         f'| {row["p1"]*100:.0f}% / {row["p2"]*100:.0f}% '
+                         f'| {label}（{best["prob"]*100:.0f}%） | {m.get("状态", "未开始")} |')
+        R.append('')
+        R.append('**晋级概率**')
+        R.append('')
+        R.append('| 战队 | 晋级概率 |')
+        R.append('|------|---------|')
+        for t, p in sorted(playin_res['advance'].items(), key=lambda x: -x[1]):
+            R.append(f'| {t} | {p*100:.1f}% |')
+        R.append('')
 
     R.append('---')
     R.append(f'*组内排名：先积分后净胜分；同分同净胜按官方加赛规则（2队BO1 / 3队BO1单循环 / 4队抽签分两组BO1）。模拟{NUM_SIMS:,}次，耗时{elapsed:.0f}秒*')

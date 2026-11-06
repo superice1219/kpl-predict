@@ -8,7 +8,7 @@
 """
 
 import random
-from collections import defaultdict
+from collections import defaultdict, deque
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from predictor import pick_outcome, predict_series, series_outcomes
@@ -266,19 +266,48 @@ def double_elim_once(pairs: Sequence[Tuple[str, str]],
 
 def double_elim_bracket(seeds: Sequence[str], elo: Dict[str, float], best_of: int = 5,
                         sims: int = 100_000, rng: Optional[random.Random] = None,
-                        sample_fn: Optional[Callable[[str, str], str]] = None
+                        sample_fn: Optional[Callable[[str, str], str]] = None,
+                        pairs: Optional[Sequence[Tuple[str, str]]] = None,
+                        real: Optional[Dict[Tuple[str, str], str]] = None
                         ) -> Dict[str, Dict[str, int]]:
-    """8 队双败：胜者组 3 轮 + 败者组 4 轮 + 总决赛"""
+    """8 队双败：胜者组 3 轮 + 败者组 4 轮 + 总决赛
+
+    pairs: 自定义首轮对阵（默认按 1-8/4-5/2-7/3-6 种子）
+    real: 已完成的真实结果，列表 [(队1, 队2, 胜者)]（按日期顺序）或 {(队1, 队2): 胜者}；
+          同一对队伍多次交手时按顺序依次取用
+    """
     rng = rng or random
-    sample = sample_fn or _make_sampler(elo, best_of, rng)
-    pairs = seed_pairs(seeds)
+    base_sample = sample_fn or _make_sampler(elo, best_of, rng)
+    if isinstance(real, dict):
+        real_items = [(a, b, w) for (a, b), w in real.items()]
+    else:
+        real_items = list(real or [])
+
+    def make_sample():
+        """每局模拟新建一份真实结果队列，避免重复交手复用同一结果"""
+        if not real_items:
+            return base_sample
+        queues = defaultdict(deque)
+        for a, b, w in real_items:
+            queues[frozenset((a, b))].append(w)
+
+        def sample(a, b):
+            q = queues.get(frozenset((a, b)))
+            if q:
+                return q.popleft()
+            return base_sample(a, b)
+
+        return sample
+    bracket_pairs = list(pairs) if pairs else seed_pairs(seeds)
+    if len(bracket_pairs) != 4:
+        raise ValueError("双败淘汰赛需要 4 场首轮对阵")
     champion, finalist, wb_final, lb_final = {}, {}, {}, {}
 
     def inc(counter, team):
         counter[team] = counter.get(team, 0) + 1
 
     for _ in range(sims):
-        r = double_elim_once(pairs, sample)
+        r = double_elim_once(bracket_pairs, make_sample())
         inc(champion, r["champ"])
         for t in r["finalist"]:
             inc(finalist, t)

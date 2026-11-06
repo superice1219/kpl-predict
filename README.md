@@ -59,11 +59,13 @@ KPL Pridict/
 │   ├── KPL_2026夏季赛_常规赛第三轮.json
 │   ├── KPL_2026夏季赛_季后赛.json
 │   ├── KPL_2026年度总决赛_擂台赛.json
+│   ├── KPL_2026年度总决赛_淘汰赛.json
 │   └── .分析快照.json               # 增量分析快照（自动生成）
 ├── 分析脚本/
 │   ├── predictor.py                  # 第一层：按赛制（BO1/BO3/BO5/BO7）预测比分
 │   ├── tournament.py                 # 第二层：排名 / 单败 / 双败规则
 │   ├── tournament_demo.py            # 虚拟 8 队单败/双败测试（生成两份测试报告）
+│   ├── knockout_prediction.py        # 年度总决赛淘汰赛预测（8 队双败 BO7）
 │   ├── elo_engine.py                # ELO结算引擎 + 比分先验模型（预测与结算共用）
 │   ├── data_loader.py               # 核心：数据加载 + compute_standings + compute_elo_ratings
 │   ├── quantitative_analysis.py     # 常规赛：ELO+全排列/蒙特卡洛排名概率

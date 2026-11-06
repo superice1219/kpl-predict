@@ -105,12 +105,16 @@ def main():
     stage = data.get("阶段", "")
     competition = data.get("赛事", "")
     is_playoff = "季后赛" in stage
-    is_finals = "年度总决赛" in competition or "擂台赛" in stage
+    is_knockout = "淘汰赛" in stage and "年度总决赛" in competition
+    is_finals = ("年度总决赛" in competition or "擂台赛" in stage) and not is_knockout
 
     import os
     env = os.environ.copy()
     env['PYTHONIOENCODING'] = 'utf-8'
-    if is_finals:
+    if is_knockout:
+        print("检测到年度总决赛淘汰赛，使用 8 队双败淘汰模拟...")
+        script = SCRIPT_DIR / "knockout_prediction.py"
+    elif is_finals:
         print("检测到年度总决赛（擂台赛），使用组内排名模拟...")
         script = SCRIPT_DIR / "finals_prediction.py"
     elif is_playoff:
@@ -119,7 +123,7 @@ def main():
     else:
         script = SCRIPT_DIR / "quantitative_analysis.py"
     cmd = [sys.executable, str(script)]
-    if not is_playoff and not is_finals:
+    if not is_playoff and not is_finals and not is_knockout:
         idx = json_files.index(data_file)
         if idx + 1 < len(json_files):
             cmd.append(str(json_files[idx + 1]))  # 上一阶段数据文件（ELO继承）

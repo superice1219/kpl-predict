@@ -345,8 +345,10 @@ def main():
         R.append('|------|------|------|-----------|------|')
         for row, m in zip(playin_res['matches'], playin):
             if row['winner']:
+                s1, s2 = map(int, m.get('比分', '0:0').split(':'))
+                score = f"{s1}:{s2}" if row['winner'] == m['队伍1'] else f"{s2}:{s1}"
                 R.append(f'| {m.get("日期","")} | {row["t1"]} vs {row["t2"]} | — | — '
-                         f'| 已结束（{row["winner"]} {m.get("比分","")} 晋级） |')
+                         f'| 已结束（{row["winner"]} {score} 晋级） |')
             else:
                 best = row['best']
                 a, b = best['score']

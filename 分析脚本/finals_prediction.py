@@ -3,7 +3,6 @@
 KPL年度总决赛（擂台赛）逐场比分预测
 """
 import sys
-import json
 import time
 from pathlib import Path
 from collections import defaultdict
@@ -17,44 +16,22 @@ PROJECT_DIR = SCRIPT_DIR.parent
 DATA_DIR = PROJECT_DIR / "数据"
 sys.path.insert(0, str(SCRIPT_DIR))
 from data_loader import KPLDataLoader, format_elo_delta, summarize_elo_changes
+from elo_engine import series_win_prob
 from predictor import pick_outcome, predict_series, series_outcomes
 from tournament import rank_arena, single_elim_advancement
-from quantitative_analysis import elo_win_prob
+ARENA_FILE = "KPL_2026年度总决赛_擂台赛.json"
 
 
 def build_elo():
-    """ELO链: 第二轮 → 第三轮 → 季后赛 → 擂台赛（合并字典，队伍不因中间缺席丢失）"""
-    state = (None, None)  # (ELO字典, 爆冷连击状态)
-
-    def run_stage(filename, state):
-        prev_elo, prev_streaks = state
-        loader = KPLDataLoader()
-        loader.load(DATA_DIR / filename)
-        stage_elo = loader.compute_elo_ratings(initial_elo=prev_elo,
-                                               initial_streaks=prev_streaks)
-        # 合并：缺席本阶段的队伍保留之前ELO
-        merged = dict(prev_elo) if prev_elo else {}
-        merged.update(stage_elo)
-        return merged, loader.last_streaks
-
-    state = run_stage("2026夏季赛_常规赛第二轮.json", state)
-    state = run_stage("KPL_2026夏季赛_常规赛第三轮.json", state)
-    state = run_stage("KPL_2026夏季赛_季后赛.json", state)
-
-    # 只保留擂台赛参赛的12支队伍（合并字典会带入其他队）
-    l = KPLDataLoader()
-    l.load(DATA_DIR / "KPL_2026年度总决赛_擂台赛.json")
-    valid = set(l.current_data['大师组']['队伍']) | set(l.current_data['精英组']['队伍'])
-    state = ({k: v for k, v in state[0].items() if k in valid}, state[1])
-
-    return run_stage("KPL_2026年度总决赛_擂台赛.json", state)[0]
+    loader = KPLDataLoader(DATA_DIR)
+    elo, _ = loader.replay_elo(DATA_DIR / ARENA_FILE)
+    return elo
 
 
-elo = build_elo()
-
-
-def predict_bo5(t1, t2):
+def predict_bo5(t1, t2, elo=None):
     """BO5比分预测（3胜制）——统一走 predictor 第一层"""
+    if elo is None:
+        elo = build_elo()
     pred = predict_series(elo.get(t1, 1500), elo.get(t2, 1500), 5)
     outcomes = []
     for o in pred["outcomes"]:
@@ -65,13 +42,12 @@ def predict_bo5(t1, t2):
     return pred["p_a"], max(pred["p_a"], pred["p_b"]), best_label, best_prob, outcomes
 
 
-def main():
-    with open(DATA_DIR / "KPL_2026年度总决赛_擂台赛.json", 'r', encoding='utf-8') as f:
-        data = json.load(f)
+def main(filepath=None):
+    state_loader = KPLDataLoader(str(DATA_DIR))
+    elo, _ = state_loader.replay_elo(filepath or DATA_DIR / ARENA_FILE)
+    data = state_loader.current_data
 
     # 与上次输出的 ELO 对比（快照由上次生成报告时写入）
-    state_loader = KPLDataLoader(str(DATA_DIR))
-    state_loader.load(DATA_DIR / "KPL_2026年度总决赛_擂台赛.json")
     prev_snapshot = state_loader.load_previous_elo()
     prev_elo = prev_snapshot.get('ELO', {})
     prev_label = f"{prev_snapshot.get('数据日期', '')} {prev_snapshot.get('阶段', '')}".strip()
@@ -154,7 +130,7 @@ def main():
         R.append('|------|---------|------|----------|')
         for m in by_date[d]:
             t1, t2 = m['队伍1'], m['队伍2']
-            p1, p_fav, best_label, best_prob, _ = predict_bo5(t1, t2)
+            p1, p_fav, best_label, best_prob, _ = predict_bo5(t1, t2, elo)
             winner = t1 if p1 >= 0.5 else t2
             R.append(f'| {t1} vs {t2} | {winner} | {p_fav*100:.0f}% | {best_label}（{best_prob*100:.0f}%） |')
         R.append('')
@@ -166,7 +142,7 @@ def main():
     matchups = []
     for m in remaining:
         t1, t2 = m['队伍1'], m['队伍2']
-        p1 = elo_win_prob(elo.get(t1, 1500), elo.get(t2, 1500))
+        p1 = series_win_prob(elo.get(t1, 1500), elo.get(t2, 1500), best_of=5)
         matchups.append((abs(p1 - 0.5), m, p1))
     matchups.sort()
 
@@ -174,7 +150,7 @@ def main():
     R.append('### 最势均力敌')
     for _, m, p1 in matchups[:3]:
         t1, t2 = m['队伍1'], m['队伍2']
-        _, _, best_label, best_prob, outcomes = predict_bo5(t1, t2)
+        _, _, best_label, best_prob, outcomes = predict_bo5(t1, t2, elo)
         R.append(f'**{m["日期"]} {t1} vs {t2}**（{max(p1,1-p1)*100:.0f}% / {min(p1,1-p1)*100:.0f}%）')
         R.append('')
         R.append('| 结果 | 概率 |')
@@ -188,7 +164,7 @@ def main():
     R.append('### 实力悬殊')
     for _, m, p1 in matchups[-2:]:
         t1, t2 = m['队伍1'], m['队伍2']
-        _, _, best_label, best_prob, outcomes = predict_bo5(t1, t2)
+        _, _, best_label, best_prob, outcomes = predict_bo5(t1, t2, elo)
         R.append(f'**{m["日期"]} {t1} vs {t2}**（{max(p1,1-p1)*100:.0f}% / {min(p1,1-p1)*100:.0f}%）')
         R.append('')
         R.append('| 结果 | 概率 |')
@@ -381,4 +357,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(*sys.argv[1:])

@@ -10,6 +10,17 @@ import subprocess
 from pathlib import Path
 from datetime import date
 
+from data_loader import KPLDataLoader, NON_STANDINGS_KEYS
+from season_rules import (
+    STAGE_CHALLENGER_DOUBLE,
+    STAGE_CHALLENGER_SINGLE,
+    STAGE_FINALS_ARENA,
+    STAGE_FINALS_KNOCKOUT,
+    STAGE_PLAYOFF,
+    STAGE_SEAT_MATCH,
+    identify_stage_kind,
+)
+
 if sys.platform == 'win32':
     sys.stdout.reconfigure(encoding='utf-8')
 
@@ -42,24 +53,21 @@ def match_key(m):
 
 def main():
     # 找最新JSON
-    json_files = sorted(DATA_DIR.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
-    json_files = [f for f in json_files if not f.name.startswith(".")]
+    loader = KPLDataLoader(DATA_DIR)
+    json_files = [p.resolve() for p in DATA_DIR.glob("*.json") if not p.name.startswith(".")]
     if not json_files:
         print("未找到数据文件")
         return
 
     # 支持指定阶段：argv[1] 为 JSON 路径，缺省分析最新文件
-    # 注意统一 resolve，避免 argv 相对路径与 glob 绝对路径比较不相等
     if len(sys.argv) > 1:
         data_file = Path(sys.argv[1]).resolve()
-        json_files = [f.resolve() for f in json_files]
         if data_file not in json_files:
             print(f"指定的数据文件不在 数据/ 目录: {data_file}")
             return
     else:
-        data_file = json_files[0]
-    with open(data_file, 'r', encoding='utf-8') as f:
-        data = json.load(f)
+        data_file = max(json_files, key=lambda p: p.stat().st_mtime)
+    data = loader.load(data_file)
 
     # 对比变化
     snapshot = load_snapshot()
@@ -73,8 +81,7 @@ def main():
     print(f"{'='*60}")
 
     # 构建队伍→组别映射（动态检测任意含"队伍"的组别键）
-    SKIP_KEYS = {"赛事", "阶段", "数据日期", "赛制说明", "剩余赛程", "历史比赛结果", "突围赛"}
-    groups = [k for k in data if k not in SKIP_KEYS
+    groups = [k for k in data if k not in NON_STANDINGS_KEYS
               and isinstance(data[k], dict) and "队伍" in data[k]]
     team_group = {}
     for g in groups:
@@ -98,37 +105,38 @@ def main():
     else:
         print(f"\n所有比赛已完成。")
 
-    # 分派分析脚本：
-    # - 季后赛/双败淘汰 → playoff_report.py
-    # - 擂台赛/年度总决赛 → finals_prediction.py
-    # - 其他（常规赛）→ quantitative_analysis.py
+    # 按全年四大赛事阶段类型自动分派分析脚本：
+    # - 春/夏季赛 常规赛第一/二/三轮 → quantitative_analysis.py
+    # - 春/夏季赛 卡位赛（SA/AB BO7） → seat_match_prediction.py
+    # - 春/夏季赛 季后赛（10队双败 BO7）→ playoff_report.py
+    # - 挑战者杯 单败淘汰赛 / 双败淘汰赛（含 BO9 总决赛）→ challenger_cup_prediction.py
+    # - 年度总决赛 擂台赛（含突围赛）→ finals_prediction.py
+    # - 年度总决赛 淘汰赛（8队双败 BO7）→ knockout_prediction.py
     stage = data.get("阶段", "")
     competition = data.get("赛事", "")
-    is_playoff = "季后赛" in stage
-    is_knockout = "淘汰赛" in stage and "年度总决赛" in competition
-    is_finals = ("年度总决赛" in competition or "擂台赛" in stage) and not is_knockout
+    stage_kind = identify_stage_kind(competition, stage, data)
 
     import os
     env = os.environ.copy()
     env['PYTHONIOENCODING'] = 'utf-8'
-    if is_knockout:
-        print("检测到年度总决赛淘汰赛，使用 8 队双败淘汰模拟...")
-        script = SCRIPT_DIR / "knockout_prediction.py"
-    elif is_finals:
-        print("检测到年度总决赛（擂台赛），使用组内排名模拟...")
-        script = SCRIPT_DIR / "finals_prediction.py"
-    elif is_playoff:
-        print("检测到淘汰赛制，使用双败淘汰模拟...")
-        script = SCRIPT_DIR / "playoff_report.py"
+    dispatch = {
+        STAGE_FINALS_KNOCKOUT: ("检测到年度总决赛淘汰赛，使用 8 队双败淘汰模拟...", "knockout_prediction.py"),
+        STAGE_FINALS_ARENA: ("检测到年度总决赛（擂台赛/突围赛），使用组内排名与突围赛模拟...", "finals_prediction.py"),
+        STAGE_PLAYOFF: ("检测到春/夏季赛季后赛，使用 10 队双败淘汰模拟...", "playoff_report.py"),
+        STAGE_SEAT_MATCH: ("检测到卡位赛（SA/AB BO7），使用卡位赛预测引擎...", "seat_match_prediction.py"),
+        STAGE_CHALLENGER_SINGLE: ("检测到挑战者杯单败淘汰赛（BO5/BO7），使用多轮单败模拟...", "challenger_cup_prediction.py"),
+        STAGE_CHALLENGER_DOUBLE: ("检测到挑战者杯双败淘汰赛（BO7+总决赛BO9），使用 8 队双败模拟...", "challenger_cup_prediction.py"),
+    }
+    if stage_kind in dispatch:
+        msg, script_name = dispatch[stage_kind]
+        print(msg)
+        script = SCRIPT_DIR / script_name
     else:
         script = SCRIPT_DIR / "quantitative_analysis.py"
     cmd = [sys.executable, str(script)]
-    if not is_playoff and not is_finals and not is_knockout:
-        idx = json_files.index(data_file)
-        if idx + 1 < len(json_files):
-            cmd.append(str(json_files[idx + 1]))  # 上一阶段数据文件（ELO继承）
-        if data_file != json_files[0]:
-            cmd.append(str(data_file))  # 指定分析对象（缺省为最新文件）
+    if script.name == "quantitative_analysis.py":
+        cmd.append("--stage")
+    cmd.append(str(data_file))
     result = subprocess.run(
         cmd,
         capture_output=True, text=True, encoding='utf-8', errors='replace',

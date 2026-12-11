@@ -1,186 +1,230 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-KPL 评分与比分模型（预测与结算共用同一处口径）
+KPL 评分与比分模型 v4（Map-ELO 单局统一建模 + Beta-Binomial 负二项赛制映射）
 
-本模块集中两件事，避免同一套公式散落在多个脚本里：
-1. 比分先验模型：由赛前胜率推出 6 种比分（3:0/3:1/3:2 双方）的概率分布
-2. ELO 逐局结算引擎：按「实际小局得分 − 预期小局得分」更新 ELO，含爆冷连击放大
-
-口径要点：
-- 赛前胜率 p = 1/(1+10^(ΔELO/400))，沿用标准 400 标度
-- 预期小局胜率 p_map 由比分先验模型推出，并按"极限 x:1"双向夹紧到
-  [1/(N+1), N/(N+1)]：BO5 → [1/4, 3/4]、BO7 → [1/5, 4/5]、BO3 → [1/3, 2/3]。
-  这个"每局胜率"是两队实力对比的属性，与系列赛长度无关，因此 BO5 与 BO7 共用同一个
-  期望值；差异只体现在总局数（BO7 局数多，同一份偏差带来更大变化）。
-  BO5 在 ELO 差约 500 以上时上限生效，3:1 恰好零变动（"给一分的空间"）；
-  BO7 的 4:1 理论零点是 0.8，而模型期望的上确界约 0.796，所以 4:1 是接近 0 的
-  小幅加分（约 +3 分），不是精确零点。
-- 每场变化 = K_MAP × (实际小局胜数 − 总局数 × p_map)，双方零和
-- 碾压折扣：被看好的一方"超额赢球"（通常是横扫）时，正变化再乘 w(ΔELO)，
-  ΔELO ≤ 300 不打折、≥ 600 折到 0.1；爆冷（劣势方赢）的奖励不打折
-- 爆冷 = 赛前胜率≥UPSET_THRESHOLD 的优势方输球；连续 STREAK_TRIGGER 次起放大，
-  倍率 = 1 + STREAK_STEP × (连击 − STREAK_TRIGGER + 1)，封顶 STREAK_CAP，双方对称施加
-- 连击只在同一赛事内累计（赛事边界由调用方负责重置），口径两种：
-  STREAK_MODE_STRICT 严格连续（中间出现任何非爆冷场次就清零）、
-  STREAK_MODE_COUNT 累计（只在爆冷/被爆冷时递增，其它场次忽略）
+本模块将「预测」与「结算」统一在同一套概率模型下：
+1. 单小局实力分（Map-ELO）：
+   q1 = 1 / (1 + 10^((E2 - E1) / 400)) 表示队伍1在单小局中的理论胜率。
+2. Beta-Binomial 负二项赛制映射（支持任意 BO1/BO3/BO5/BO7/BO9）：
+   引入同场相关性参数 SERIES_RHO（默认 0.05，刻画当日状态/BP压制带来的横扫偏多），
+   解析导出任意 n 胜制下全部精确比分概率 P(n:k) 与系列赛胜率 P_series，
+   彻底取代手工锚点表与硬夹紧区间。
+3. 混合逐场结算（大场胜负 + √N 归一化小局净胜偏差）：
+   ΔE1 = K_SERIES × (I(s1 > s2) − P_series) + (K_MAP / √(N / 4)) × (s1 − N × q1)
+   双方严格零和、主客互换严格反对称；既赋予赢下系列赛明确价值（消除 4:2 扣分），
+   又保留大比分横扫含金量，同时抑制 BO7/BO9 的方差膨胀。
+4. 换届软重置（均值回归）：
+   每进入新一届赛事时，对所有已登记的 KPL（基线 1500）与 K甲/临时席位（基线 1400）战队
+   向各自赛道基线收缩 E_new = base + EVENT_DECAY × (E_old - base)（默认保留 75%），
+   其他非职业赛道（基线 1300）不收缩；同一赛事内各阶段连续继承不衰减。
 """
 
+import math
 import sys
 from typing import Dict, List, Optional, Tuple
 
 if sys.platform == 'win32':
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
-# ====== 超参数 ======
-ELO_DIVISOR = 400.0      # 标准 ELO 标度
-K_MAP = 32.0             # 每小局 K 值（沿用旧公式在势均力敌时的量级）
-UPSET_THRESHOLD = 0.65   # 爆冷阈值：赛前胜率≥此值的优势方输球才算爆冷（2026-10-15 定标）
-STREAK_TRIGGER = 3       # 连击达到此次数起开始放大
-STREAK_STEP = 0.3        # 连击每多一次，倍率增加多少
-STREAK_CAP = 2.2         # 倍率封顶
+# ====== 超参数（v4，经 2024–2025 冻结选参 + 2026 样本外盲测验证） ======
+ELO_DIVISOR = 400.0      # 标准 ELO 标度（单小局胜率）
+K_SERIES = 10.0          # 大场系列赛胜负更新权重
+K_MAP = 12.0             # 小局净胜偏差权重（按 √(N/4) 归一化）
+SERIES_RHO = 0.05        # 同场局间相关性（Beta-Binomial 过离散系数）
+UPSET_THRESHOLD = 0.65   # 爆冷判定阈值：赛前系列赛胜率 ≥ 此值的优势方输球记为爆冷
 
-# 碾压折扣（只作用于"被看好一方的正变化"）
-STEAMROLL_START = 300.0  # ELO 差 ≤ 300：不打折
-STEAMROLL_END = 600.0    # ELO 差 ≥ 600：打到底
-STEAMROLL_FLOOR = 0.1    # 折扣下限
+# 赛道基线与换届衰减（2024 起跨届累计机制）
+TIER_KPL = "KPL"
+TIER_KGL = "K甲"
+TIER_OTHER = "其他"
+BASE_ELO_KPL = 1500.0    # KPL 固定席位统一初始分与回归基线
+BASE_ELO_KGL = 1400.0    # K甲及 KPL 临时席位初始分与回归基线
+BASE_ELO_OTHER = 1300.0  # 其他赛道（主播/全国大赛/青训/海外等）初始分
+TIER_BASE_ELO = {
+    TIER_KPL: BASE_ELO_KPL,
+    TIER_KGL: BASE_ELO_KGL,
+    TIER_OTHER: BASE_ELO_OTHER,
+}
+DECAY_TIERS = {TIER_KPL, TIER_KGL}  # 换届时统一收缩的赛道（其他赛道不收缩）
+EVENT_DECAY = 0.75       # 换届保留系数 λ：每进入新一届赛事，偏离基线部分保留 75%
 
-# 连击口径（决定"连续三次"怎么算）
-STREAK_MODE_STRICT = "strict"  # 严格连续：中间出现任何非爆冷场次就清零
-STREAK_MODE_COUNT = "count"    # 累计：只在爆冷/被爆冷时递增，其它场次忽略（赛事边界重新计数）
-
-
-# ====== 赛前胜率 ======
-def elo_win_prob(elo_a: float, elo_b: float) -> float:
-    """A队获胜概率（标准 400 标度）"""
-    return 1 / (1 + 10 ** ((elo_b - elo_a) / ELO_DIVISOR))
-
-
-# ====== 比分先验权重（锚点线性插值，C0连续） ======
-# 锚点: (gap, 优势方权重[3:0,3:1,3:2], 劣势方爆冷权重)
-# 全局均值以历史 94 场 BO5 实测分布(38.3%/27.7%/29.8%)为锚,
-# 端点编码设计意图: 势均力敌→3:2最常见; 碾压→3:0最可能; 爆冷→打满五局占七成
-_WEIGHT_ANCHORS = [
-    (0.00, (0.24, 0.28, 0.48), (0.24, 0.28, 0.48)),
-    (0.10, (0.30, 0.28, 0.42), (0.18, 0.28, 0.54)),
-    (0.25, (0.42, 0.28, 0.30), (0.10, 0.27, 0.63)),
-    (0.45, (0.48, 0.27, 0.25), (0.05, 0.25, 0.70)),
-]
+# 历史爆冷连击口径常量（保留供 upset_threshold_tool.py 统计分析，v4 正式结算默认不放大）
+STREAK_TRIGGER = 3
+STREAK_STEP = 0.3
+STREAK_CAP = 2.2
+STREAK_MODE_STRICT = "strict"
+STREAK_MODE_COUNT = "count"
 
 
-def score_weights(gap: float) -> Tuple[Tuple[float, ...], Tuple[float, ...]]:
-    """按实力差 gap=|胜率-0.5| 线性插值比分先验权重。
+# ====== 单小局胜率与系列赛 Beta-Binomial 分布 ======
+def map_win_prob(elo_a: float, elo_b: float) -> float:
+    """A队单小局获胜概率（标准 400 标度）"""
+    return 1.0 / (1.0 + 10.0 ** ((elo_b - elo_a) / ELO_DIVISOR))
 
-    返回 (fav_weights, dog_weights)，各为 (3:0, 3:1, 3:2) 元组。
-    C0 连续无档位跳变；每组权重和恒为 1；
-    3:0 随 gap 单调升、3:2 单调降、3:1 近似恒定(0.25~0.28)。
+
+def _log_beta(a: float, b: float) -> float:
+    return math.lgamma(a) + math.lgamma(b) - math.lgamma(a + b)
+
+
+def beta_binom_series_probs(q: float, n_win: int,
+                            rho: float = SERIES_RHO) -> Tuple[List[float], List[float]]:
+    """计算 n_win 胜制（BO(2*n_win-1)）下全部精确比分的概率分布。
+
+    返回 (a_probs, b_probs)：
+    - a_probs[k] = P(A 以 n_win:k 胜), k = 0, ..., n_win - 1
+    - b_probs[k] = P(B 以 n_win:k 胜), k = 0, ..., n_win - 1
+    当 rho <= 0 时退化为标准独立同分布负二项分布；总概率恒为 1。
     """
-    if gap <= _WEIGHT_ANCHORS[0][0]:
-        first = _WEIGHT_ANCHORS[0]
-        return first[1], first[2]
-    for k in range(len(_WEIGHT_ANCHORS) - 1):
-        g0, fav0, dog0 = _WEIGHT_ANCHORS[k]
-        g1, fav1, dog1 = _WEIGHT_ANCHORS[k + 1]
-        if g0 <= gap <= g1:
-            t = (gap - g0) / (g1 - g0)
-            fav = tuple(a + (b - a) * t for a, b in zip(fav0, fav1))
-            dog = tuple(a + (b - a) * t for a, b in zip(dog0, dog1))
-            return fav, dog
-    last = _WEIGHT_ANCHORS[-1]
-    return last[1], last[2]
+    if n_win < 1:
+        raise ValueError(f"n_win 必须为正整数，收到: {n_win}")
+    q = min(max(q, 1e-9), 1.0 - 1e-9)
+    if n_win == 1:
+        return [q], [1.0 - q]
+
+    if rho <= 1e-9:
+        a_probs = [
+            math.comb(n_win - 1 + k, k) * (q ** n_win) * ((1.0 - q) ** k)
+            for k in range(n_win)
+        ]
+        b_probs = [
+            math.comb(n_win - 1 + k, k) * ((1.0 - q) ** n_win) * (q ** k)
+            for k in range(n_win)
+        ]
+        return a_probs, b_probs
+
+    m = (1.0 - rho) / rho
+    alpha = q * m
+    beta = (1.0 - q) * m
+    log_b0 = _log_beta(alpha, beta)
+
+    a_probs: List[float] = []
+    b_probs: List[float] = []
+    for k in range(n_win):
+        log_c = math.lgamma(n_win + k) - math.lgamma(n_win) - math.lgamma(k + 1)
+        a_probs.append(math.exp(log_c + _log_beta(alpha + n_win, beta + k) - log_b0))
+        b_probs.append(math.exp(log_c + _log_beta(alpha + k, beta + n_win) - log_b0))
+    return a_probs, b_probs
 
 
-# ====== BO5比分概率分布 ======
-def get_match_outcomes(home_prob: float) -> List[Dict[str, float]]:
+def series_win_prob(elo_a: float, elo_b: float, best_of: int = 5,
+                    rho: float = SERIES_RHO) -> float:
+    """A队在指定赛制（BO1/BO3/BO5/BO7/BO9）下赢得整个系列赛的概率。"""
+    if best_of < 1 or best_of % 2 == 0:
+        raise ValueError(f"赛制 best_of 必须为正奇数，收到: {best_of}")
+    q = map_win_prob(elo_a, elo_b)
+    if best_of == 1:
+        return q
+    n_win = (best_of + 1) // 2
+    a_probs, _ = beta_binom_series_probs(q, n_win, rho)
+    return sum(a_probs)
+
+
+def elo_win_prob(elo_a: float, elo_b: float, best_of: int = 1,
+                 rho: float = SERIES_RHO) -> float:
+    """胜率入口：默认 best_of=1 返回单局胜率（Map-ELO），指定 best_of 返回对应系列赛胜率。"""
+    if best_of == 1:
+        return map_win_prob(elo_a, elo_b)
+    return series_win_prob(elo_a, elo_b, best_of=best_of, rho=rho)
+
+
+def get_match_outcomes(elo_or_q: float, elo_b: Optional[float] = None,
+                       best_of: int = 5, rho: float = SERIES_RHO) -> List[Dict[str, float]]:
+    """返回指定赛制（默认 BO5）全部比分结果的净胜分与概率分布。
+
+    支持两种传参：
+    - get_match_outcomes(elo_a, elo_b, best_of=5)：按双方 Map-ELO 计算（推荐）
+    - get_match_outcomes(q_map)：直接传入主队单局胜率 q_map（向后兼容旧签名）
     """
-    根据队伍1胜率返回6种结果的概率分布:
-    队伍1胜3-0, 3-1, 3-2; 队伍2胜3-0, 3-1, 3-2
-    优势方赢球更可能出现大比分，劣势方爆冷更可能3-2
-    """
-    gap = abs(home_prob - 0.5)
-    fav_dist, dog_dist = score_weights(gap)
+    q = map_win_prob(elo_or_q, elo_b) if elo_b is not None else float(elo_or_q)
+    n_win = (best_of + 1) // 2
+    a_probs, b_probs = beta_binom_series_probs(q, n_win, rho)
 
-    if home_prob >= 0.5:
-        home_dist, away_dist = fav_dist, dog_dist
-    else:
-        home_dist, away_dist = dog_dist, fav_dist
-
-    outcomes = []
-    for i, net in enumerate([3, 2, 1]):
-        outcomes.append({"home_net": net, "away_net": -net, "prob": home_prob * home_dist[i]})
-    for i, net in enumerate([3, 2, 1]):
-        outcomes.append({"home_net": -net, "away_net": net, "prob": (1 - home_prob) * away_dist[i]})
-
+    outcomes: List[Dict[str, float]] = []
+    for k, prob in enumerate(a_probs):
+        net = n_win - k
+        outcomes.append({"home_net": net, "away_net": -net, "prob": prob})
+    for k, prob in enumerate(b_probs):
+        net = n_win - k
+        outcomes.append({"home_net": -net, "away_net": net, "prob": prob})
     return outcomes
 
 
-def expected_map_prob(p1: float, n_win: int = 3) -> float:
-    """预期小局胜率（队伍1视角）
-
-    期望值取自比分先验模型：E[队伍1小局数] / E[总局数]。这是"每局胜率"，
-    与系列赛长度无关，所以 BO5 与 BO7 用同一个期望值，只是靠 n_win 决定夹紧区间
-    （BO5 → [1/4, 3/4]、BO7 → [1/5, 4/5]、BO3 → [1/3, 2/3]；BO1 不夹紧）。
-    上下限同时夹紧且互为镜像（1−上限 = 下限），因此 p_map(p) + p_map(1−p) = 1，
-    强弱双方互换录入顺序时结算结果一致。
-    """
-    e_maps = e_games = 0.0
-    for o in get_match_outcomes(p1):
-        games = 6 - abs(o["home_net"])
-        e_maps += o["prob"] * (games + o["home_net"]) / 2
-        e_games += o["prob"] * games
-    lo, hi = (1 / (n_win + 1), n_win / (n_win + 1)) if n_win >= 2 else (0.0, 1.0)
-    return min(max(e_maps / e_games, lo), hi)
-
-
-def steamroll_weight(elo_gap: float) -> float:
-    """碾压折扣系数：ELO 差越大，被看好一方超额赢球的加分越少。"""
-    if elo_gap <= STEAMROLL_START:
-        return 1.0
-    if elo_gap >= STEAMROLL_END:
-        return STEAMROLL_FLOOR
-    t = (elo_gap - STEAMROLL_START) / (STEAMROLL_END - STEAMROLL_START)
-    return 1.0 - (1.0 - STEAMROLL_FLOOR) * t
-
-
+# ====== 逐场结算公式（v4：大场胜负 + √N 归一化小局偏差） ======
 def match_delta(e1: float, e2: float, s1: int, s2: int,
-                mult: float = 1.0, k_map: float = K_MAP) -> Tuple[float, float]:
-    """逐局结算一场比赛，返回 (队伍1变化, 队伍2变化)，双方零和。
+                mult: float = 1.0, k_map: float = K_MAP,
+                k_series: float = K_SERIES,
+                rho: float = SERIES_RHO) -> Tuple[float, float]:
+    """结算一场已完赛对阵，返回 (队伍1变化, 队伍2变化)，双方严格零和。
 
-    不看输赢，只看实际小局得分相对预期小局胜率的偏差：
-    优势方 3:0 加分、3:1 约等于零变动、3:2 反而减分；劣势方对称。
-    被看好的一方若本场为正变化（通常是横扫），再按 ELO 差打"碾压折扣"；
-    劣势方爆冷所得不打折。
+    公式：
+        q1 = map_win_prob(e1, e2)
+        P_series = series_win_prob(e1, e2, best_of=2*max(s1,s2)-1, rho=rho)
+        ΔE1 = mult × [K_SERIES × (I(s1 > s2) − P_series)
+                      + (K_MAP / √((s1 + s2) / 4)) × (s1 − (s1 + s2) × q1)]
     """
     if s1 == s2:
         return 0.0, 0.0
-    p1 = elo_win_prob(e1, e2)
-    p_map = expected_map_prob(p1, max(s1, s2))
-    d1 = mult * k_map * (s1 - (s1 + s2) * p_map)
-    fav_delta = d1 if p1 >= 0.5 else -d1
-    if fav_delta > 0:
-        d1 *= steamroll_weight(abs(e1 - e2))
+    q1 = map_win_prob(e1, e2)
+    n_win = max(s1, s2)
+    a_probs, _ = beta_binom_series_probs(q1, n_win, rho)
+    p_series = sum(a_probs)
+
+    win1 = 1.0 if s1 > s2 else 0.0
+    total_games = s1 + s2
+    d1 = mult * (
+        k_series * (win1 - p_series)
+        + (k_map / math.sqrt(total_games / 4.0)) * (s1 - total_games * q1)
+    )
     return d1, -d1
 
 
 class EloEngine:
-    """逐场结算引擎：维护 ELO 与爆冷连击状态（仅内存，不落盘、不读写数据文件）"""
+    """逐场结算引擎：维护 Map-ELO、赛道层级与爆冷统计状态（仅内存，不落盘）"""
 
     def __init__(self, elo: Optional[Dict[str, float]] = None,
                  streaks: Optional[Dict[str, List[int]]] = None,
-                 threshold: float = UPSET_THRESHOLD, k_map: float = K_MAP,
+                 threshold: float = UPSET_THRESHOLD,
+                 k_map: float = K_MAP, k_series: float = K_SERIES,
+                 rho: float = SERIES_RHO,
                  trigger: int = STREAK_TRIGGER, step: float = STREAK_STEP,
-                 cap: float = STREAK_CAP, streak_mode: str = STREAK_MODE_STRICT):
+                 cap: float = STREAK_CAP, streak_mode: str = STREAK_MODE_STRICT,
+                 use_streak_mult: bool = False,
+                 event_decay: float = EVENT_DECAY,
+                 team_tiers: Optional[Dict[str, str]] = None):
         self.elo = dict(elo or {})
         self.streaks = {t: list(v) for t, v in (streaks or {}).items()}
+        self.tiers = {t: TIER_KPL for t in self.elo}
+        if team_tiers:
+            self.tiers.update(team_tiers)
         self.threshold = threshold
         self.k_map = k_map
+        self.k_series = k_series
+        self.rho = rho
         self.trigger = trigger
         self.step = step
         self.cap = cap
         self.streak_mode = streak_mode
+        self.use_streak_mult = use_streak_mult
+        self.event_decay = event_decay
 
-    def seed(self, team: str, default_elo: float = 1500.0):
-        """登记队伍：ELO 缺省用 default_elo，连击从 0 起（幂等）"""
+    def seed(self, team: str, default_elo: Optional[float] = None,
+             tier: Optional[str] = None):
+        """登记队伍：缺省按赛道基线起步，连击从 0 起（幂等）。
+
+        若队伍从低级赛道升入更高级赛道（如经显式标注升为固定席位 KPL），
+        同步更新其赛道层级，但不覆盖已有 ELO。
+        """
+        tier_rank = {TIER_OTHER: 0, TIER_KGL: 1, TIER_KPL: 2}
+        if tier is not None:
+            prev = self.tiers.get(team)
+            if prev is None or tier_rank.get(tier, 0) > tier_rank.get(prev, 0):
+                self.tiers[team] = tier
+        else:
+            self.tiers.setdefault(team, TIER_KPL)
+
+        if default_elo is None:
+            default_elo = TIER_BASE_ELO.get(self.tiers[team], BASE_ELO_KPL)
         self.elo.setdefault(team, default_elo)
         self.streaks.setdefault(team, [0, 0])
 
@@ -188,14 +232,38 @@ class EloEngine:
         """清空全部连击（用于赛事边界）"""
         self.streaks = {t: [0, 0] for t in self.streaks}
 
+    def decay_for_new_event(self, decay: Optional[float] = None) -> Dict[str, float]:
+        """换届软重置（均值回归）并清空爆冷连击。
+
+        仅对 DECAY_TIERS（KPL 与 K甲）中的全部已登记队伍向各自赛道基线收缩：
+            E_new = base + lam * (E_old - base)
+        其他赛道（主播/全国大赛/青训/海外等）不收缩。
+        """
+        lam = self.event_decay if decay is None else decay
+        changes: Dict[str, float] = {}
+        if lam != 1.0:
+            for team, old_elo in list(self.elo.items()):
+                tier = self.tiers.get(team, TIER_KPL)
+                if tier not in DECAY_TIERS:
+                    continue
+                base = TIER_BASE_ELO.get(tier, BASE_ELO_KPL)
+                new_elo = base + lam * (old_elo - base)
+                self.elo[team] = new_elo
+                if new_elo != old_elo:
+                    changes[team] = new_elo - old_elo
+        self.clear_streaks()
+        return changes
+
     def settle(self, t1: str, t2: str, s1: int, s2: int,
                date: str = "", event: str = "", stage: str = "") -> Dict[str, object]:
-        """结算一场已打完的比赛，原地更新 ELO 与连击，返回本场明细。
-
-        要求双方已 seed 过（与 data_loader 原有行为一致：未知队伍的比赛由调用方跳过）。
-        """
+        """结算一场已打完的比赛，原地更新 ELO 与爆冷记录，返回本场明细。"""
         e1, e2 = self.elo[t1], self.elo[t2]
-        p1 = elo_win_prob(e1, e2)
+        q1 = map_win_prob(e1, e2)
+        n_win = max(s1, s2)
+        a_probs, b_probs = beta_binom_series_probs(q1, n_win, self.rho)
+        p1 = sum(a_probs)
+        exact_prob = a_probs[s2] if s1 > s2 else b_probs[s1]
+
         winner = t1 if s1 > s2 else t2
         if p1 >= 0.5:
             fav, dog, p_fav = t1, t2, p1
@@ -208,23 +276,28 @@ class EloEngine:
         if is_upset:
             if dog == t1:
                 w1, l2 = w1 + 1, l2 + 1
+                if self.streak_mode == STREAK_MODE_STRICT:
+                    l1 = w2 = 0
             else:
                 w2, l1 = w2 + 1, l1 + 1
+                if self.streak_mode == STREAK_MODE_STRICT:
+                    l2 = w1 = 0
         elif self.streak_mode == STREAK_MODE_STRICT:
-            # 严格连续：中间出现任何非爆冷场次就清零
             w1 = l1 = w2 = l2 = 0
-        # 累计口径：非爆冷场次忽略，连击保留
         self.streaks[t1] = [w1, l1]
         self.streaks[t2] = [w2, l2]
 
         n_dog = w1 if dog == t1 else w2
         n_fav = l1 if fav == t1 else l2
-        if is_upset:
-            mult = min(1 + self.step * max(0, max(n_dog, n_fav) - self.trigger + 1), self.cap)
+        if self.use_streak_mult and is_upset:
+            mult = min(1.0 + self.step * max(0, max(n_dog, n_fav) - self.trigger + 1), self.cap)
         else:
             mult = 1.0
 
-        d1_base = match_delta(e1, e2, s1, s2, 1.0, self.k_map)[0]
+        d1_base = match_delta(
+            e1, e2, s1, s2,
+            mult=1.0, k_map=self.k_map, k_series=self.k_series, rho=self.rho,
+        )[0]
         d1 = d1_base * mult
         self.elo[t1] = e1 + d1
         self.elo[t2] = e2 - d1
@@ -232,6 +305,7 @@ class EloEngine:
         return {
             "date": date, "event": event, "stage": stage,
             "t1": t1, "t2": t2, "s1": s1, "s2": s2,
+            "q1": q1, "p1": p1, "exact_prob": exact_prob,
             "p_fav": p_fav, "fav": fav, "dog": dog, "upset": is_upset,
             "streak_dog": n_dog, "streak_fav": n_fav, "mult": mult,
             "d1_base": d1_base, "d1": d1, "d2": -d1,

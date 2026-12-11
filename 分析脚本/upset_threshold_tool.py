@@ -24,60 +24,17 @@ from elo_engine import (EloEngine, K_MAP, STREAK_CAP, STREAK_MODE_COUNT,  # noqa
                         STREAK_MODE_STRICT, STREAK_STEP, STREAK_TRIGGER,
                         UPSET_THRESHOLD)
 
-GROUP_BONUS = {"S组": 100, "A组": 0, "B组": -100}  # 与 data_loader.compute_elo_ratings 保持一致
-
-
-def load_stages():
-    """读取 数据/ 下所有阶段文件，按数据日期排序（跳过 .分析快照.json 等隐藏文件）"""
-    stages = []
-    loader = KPLDataLoader(str(DATA_DIR))
-    for path in DATA_DIR.glob("*.json"):
-        if path.name.startswith("."):
-            continue
-        data = loader.load(path)
-        groups = [k for k in data if isinstance(data[k], dict) and "队伍" in data[k]]
-        stages.append({
-            "赛事": data.get("赛事", ""),
-            "阶段": data.get("阶段", ""),
-            "数据日期": data.get("数据日期", ""),
-            "队伍": [(t, g) for g in groups for t in data[g]["队伍"]],
-            "比赛": data.get("历史比赛结果", []),
-        })
-    stages.sort(key=lambda s: (s["数据日期"], s["阶段"]))
-    return stages
-
-
-STAGES = load_stages()
-
-
 def simulate(threshold, streak_mode=STREAK_MODE_STRICT):
-    """按给定阈值跑一遍全赛季链，返回 (爆冷明细, 汇总)
-
-    连击只在同一赛事内累计（赛事边界重置）；
-    严格连续口径下非爆冷场次双方连击清零，累计口径下这些场次忽略不计。
-    """
+    """以指定阈值回放正式评分使用的阶段链，返回爆冷明细和汇总。"""
     engine = EloEngine(threshold=threshold, streak_mode=streak_mode)
+    _, stages = KPLDataLoader(DATA_DIR).replay_elo(engine=engine)
     rows = []
     stats = {"总场次": 0, "爆冷": 0, "触发": 0, "最长爆冷连击": 0,
              "最长被爆冷连击": 0, "分阶段": []}
-    cur_event = None
-    for st in STAGES:
-        if st["赛事"] != cur_event:
-            engine.clear_streaks()  # 赛事边界：连击重新开始
-            cur_event = st["赛事"]
-        for team, group in st["队伍"]:
-            engine.seed(team, 1500 + GROUP_BONUS.get(group, 0))
-
+    for event, stage, matches in stages:
+        stats["总场次"] += len(matches)
         n_upset = 0
-        for m in sorted(st["比赛"], key=lambda x: x.get("日期", "")):
-            t1, t2 = m["队伍1"], m["队伍2"]
-            if t1 not in engine.elo or t2 not in engine.elo:
-                continue
-            s1, s2 = (int(x) for x in m["比分"].split(":"))
-            if s1 == s2:
-                continue
-            r = engine.settle(t1, t2, s1, s2, m.get("日期", ""), st["赛事"], st["阶段"])
-            stats["总场次"] += 1
+        for r in matches:
             if not r["upset"]:
                 continue
             n_upset += 1
@@ -86,7 +43,7 @@ def simulate(threshold, streak_mode=STREAK_MODE_STRICT):
             stats["最长爆冷连击"] = max(stats["最长爆冷连击"], r["streak_dog"])
             stats["最长被爆冷连击"] = max(stats["最长被爆冷连击"], r["streak_fav"])
             rows.append(r)
-        stats["分阶段"].append((st["赛事"], st["阶段"], n_upset))
+        stats["分阶段"].append((event, stage, n_upset))
     return rows, stats
 
 

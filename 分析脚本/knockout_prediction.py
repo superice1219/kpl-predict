@@ -2,7 +2,6 @@
 # -*- coding: utf-8 -*-
 """KPL 2026 年度总决赛 淘汰赛预测（8 队双败，全程 BO7）"""
 
-import json
 import random
 import sys
 from datetime import date
@@ -15,40 +14,30 @@ REPORT_DIR = PROJECT_DIR / "报告"
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from data_loader import KPLDataLoader, format_elo_delta, summarize_elo_changes  # noqa: E402
+from elo_engine import EloEngine  # noqa: E402
 from predictor import predict_series  # noqa: E402
 from tournament import double_elim_bracket  # noqa: E402
 
-STAGE_FILES = ["2026夏季赛_常规赛第二轮.json", "KPL_2026夏季赛_常规赛第三轮.json",
-               "KPL_2026夏季赛_季后赛.json", "KPL_2026年度总决赛_擂台赛.json"]
 KNOCKOUT_FILE = "KPL_2026年度总决赛_淘汰赛.json"
 NUM_SIMS = 1_000_000
 SIM_SEED = 20261022
 
 
 def build_elo():
-    """ELO 链：常规赛第二轮 → 第三轮 → 季后赛 → 擂台赛（含突围赛）→ 淘汰赛已赛"""
-    merged, streaks = {}, None
-    for fn in STAGE_FILES:
-        loader = KPLDataLoader(str(DATA_DIR))
-        loader.load(DATA_DIR / fn)
-        merged.update(loader.compute_elo_ratings(initial_elo=merged, initial_streaks=streaks))
-        streaks = loader.last_streaks
+    """返回截至淘汰赛的全部队伍评分。"""
     loader = KPLDataLoader(str(DATA_DIR))
-    loader.load(DATA_DIR / KNOCKOUT_FILE)
-    merged.update(loader.compute_elo_ratings(initial_elo=merged, initial_streaks=streaks))
-    return merged
+    engine = EloEngine()
+    loader.replay_elo(DATA_DIR / KNOCKOUT_FILE, engine=engine)
+    return engine.elo
 
 
-def main():
-    with open(DATA_DIR / KNOCKOUT_FILE, encoding="utf-8") as f:
-        data = json.load(f)
+def main(filepath=None):
     state_loader = KPLDataLoader(str(DATA_DIR))
-    state_loader.load(DATA_DIR / KNOCKOUT_FILE)
+    elo, _ = state_loader.replay_elo(filepath or DATA_DIR / KNOCKOUT_FILE)
+    data = state_loader.current_data
 
     teams = data["淘汰赛"]["队伍"]
     pairs = [tuple(p) for p in data["淘汰赛"]["首轮对阵"]]
-    elo_all = build_elo()
-    elo = {t: elo_all.get(t, 1500) for t in teams}
 
     real = []
     history_by_pair = {}
@@ -165,4 +154,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(*sys.argv[1:])

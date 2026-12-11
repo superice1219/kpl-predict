@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-KPL 2026夏季赛 排名预测与晋级量化分析
-基于ELO评分系统 + 全排列精确概率计算（7776种组合）
+KPL 常规赛排名预测与晋级量化分析（支持春季赛 / 夏季赛常规赛第一、二、三轮）
+基于动态ELO评分系统 + 全排列精确概率计算 / 蒙特卡洛模拟
 """
 
 import json
+import os
 import sys
 import time
 from datetime import date
@@ -12,6 +13,13 @@ from itertools import product
 from collections import defaultdict
 from pathlib import Path
 from data_loader import KPLDataLoader, format_elo_delta, summarize_elo_changes
+from season_rules import (
+    STAGE_REGULAR_R1,
+    STAGE_REGULAR_R2,
+    STAGE_REGULAR_R3,
+    get_regular_promo_rules,
+    identify_stage_kind,
+)
 
 # Windows终端UTF-8输出
 if sys.platform == 'win32':
@@ -22,7 +30,7 @@ OUTPUT_DIR = Path("报告")
 
 # ====== 赛前胜率与比分先验模型 ======
 # 统一放在 elo_engine，供预测与 ELO 结算共用；此处保持原名可用（finals_prediction 等依赖）
-from elo_engine import elo_win_prob, get_match_outcomes, score_weights  # noqa: E402,F401
+from elo_engine import get_match_outcomes, series_win_prob  # noqa: E402
 
 
 # ====== 胜负关系解析 ======
@@ -133,37 +141,36 @@ def record_ranks(sorted_teams, rank_probs, promo_counts, group, combo_prob, prom
 
 
 def main():
-    # 加载最新数据文件
-    loader = KPLDataLoader()
-    json_files = sorted(DATA_DIR.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
-    json_files = [f for f in json_files if not f.name.startswith(".")]
-    if not json_files:
-        print("未找到数据文件")
-        return
-    data_file = json_files[0]
-    if len(sys.argv) > 2:  # argv[2] 显式指定分析对象（kpl_analyze 选择阶段时传入）
-        specified = Path(sys.argv[2])
-        if not specified.is_file():
-            print(f"指定的数据文件无效: {specified}")
-            return
-        data_file = specified
-    data = loader.load(data_file)
-    # 动态检测组别（S/A/B组、胜者组/败者组等任意含"队伍"的键）
-    SKIP_KEYS = {"赛事", "阶段", "数据日期", "赛制说明", "剩余赛程", "历史比赛结果"}
-    groups = [k for k in data if k not in SKIP_KEYS
-              and isinstance(data[k], dict) and "队伍" in data[k]]
+    from argparse import ArgumentParser
 
-    # 确定晋级规则（按阶段）
+    parser = ArgumentParser()
+    parser.add_argument("previous", nargs="?", type=Path, help="旧版调用可附带的历史阶段文件")
+    parser.add_argument("target", nargs="?", type=Path, help="旧版调用指定的目标阶段文件")
+    parser.add_argument("--stage", type=Path, help="指定目标阶段文件")
+    args = parser.parse_args()
+
+    loader = KPLDataLoader(DATA_DIR)
+    data_file = args.stage or args.target
+    if data_file is None:
+        candidates = (p for p in DATA_DIR.glob("*.json") if not p.name.startswith("."))
+        regular_files = (p for p in candidates if '常规赛' in loader.load(p).get('阶段', ''))
+        data_file = max(regular_files, key=lambda p: p.stat().st_mtime, default=None)
+        if data_file is None:
+            print("未找到常规赛数据文件")
+            return
+    if not data_file.is_file():
+        parser.error(f"指定的数据文件无效: {data_file}")
+    previous_file = args.previous if args.previous and args.previous.is_file() else None
+    elo, _ = loader.replay_elo(data_file, previous_file=previous_file)
+    data = loader.current_data
+    event_name = data.get("赛事", "KPL")
     stage = data.get("阶段", "")
-    if "第三轮" in stage or "第三阶段" in stage:
-        promo_rules = {
-            "S组": {1: "胜者组", 2: "胜者组", 3: "胜者组", 4: "胜者组",
-                    5: "败者组", 6: "败者组"},
-            "A组": {1: "败者组", 2: "败者组", 3: "败者组", 4: "败者组",
-                    5: "淘汰", 6: "淘汰"},
-        }
-    else:
-        promo_rules = None  # 用默认第二轮规则
+    # 动态检测参与积分榜的组别（一组/二组/三组、S/A/B组等）
+    groups = loader.get_standings_groups()
+
+    # 确定晋级规则（按常规赛第一轮/第二轮/第三轮自动匹配）
+    stage_kind = identify_stage_kind(event_name, stage, data)
+    promo_rules = get_regular_promo_rules(stage_kind, groups)
 
     # 从比赛结果自动计算积分榜（不依赖JSON手填字段）
     computed = loader.compute_standings()
@@ -174,18 +181,6 @@ def main():
     for g in groups:
         current[g] = [{"战队": t["战队"], "积分": t["积分"], "净胜分": t["净胜分"]}
                        for t in computed[g]]
-
-    # ELO评分（继承上一阶段ELO，再逐场更新）
-    prev_elo = None
-    prev_streaks = None
-    if len(sys.argv) > 1:
-        prev_file = Path(sys.argv[1])
-        if prev_file.exists():
-            prev_loader = KPLDataLoader()
-            prev_loader.load(prev_file)
-            prev_elo = prev_loader.compute_elo_ratings()
-            prev_streaks = prev_loader.last_streaks
-    elo = loader.compute_elo_ratings(initial_elo=prev_elo, initial_streaks=prev_streaks)
 
     # 与上次输出的 ELO 对比（快照由上次生成报告时写入）
     prev_snapshot = loader.load_previous_elo()
@@ -203,8 +198,8 @@ def main():
         home, away, group = m["队伍1"], m["队伍2"], m["组别"]
         if not home or not away or home not in elo or away not in elo:
             continue  # 对手待定
-        p = elo_win_prob(elo[home], elo[away])
-        outcomes = get_match_outcomes(p)
+        p = series_win_prob(elo[home], elo[away], best_of=5)
+        outcomes = get_match_outcomes(elo[home], elo[away], best_of=5)
         match_list.append({
             "home": home, "away": away, "group": group,
             "outcomes": outcomes, "elo_prob": p, "date": m["日期"]
@@ -222,14 +217,15 @@ def main():
         total_combos *= len(o)
 
     # 方法选择：≤9场全排列，≥10场蒙特卡洛
+    num_sims = int(os.environ.get("KPL_MC_SIMS", "500000"))
     if len(match_list) <= 9:
         method_name = f"全排列精确计算（{total_combos:,}种组合）"
         use_mc = False
     else:
-        method_name = f"蒙特卡洛模拟（10,000,000次，固定当前ELO）"
+        method_name = f"蒙特卡洛模拟（{num_sims:,}次，固定当前ELO）"
         use_mc = True
 
-    print(f"KPL 2026夏季赛 排名预测 - {method_name}")
+    print(f"{event_name} {stage} 排名预测 - {method_name}")
     print(f"剩余{len(match_list)}场比赛")
     print(f"正在计算...")
 
@@ -273,53 +269,85 @@ def main():
                 ranked = apply_h2h_tiebreaker(sim[g], h2h[g], rank_order[g])
                 record_ranks(ranked, rank_probs, promo_counts, g, combo_prob, promo_rules)
     else:
-        # 蒙特卡洛模拟（固定当前 ELO：所有剩余场次都用分析当下的 ELO 预测）
+        # 蒙特卡洛模拟（固定当前 ELO：按组独立高效模拟，所有剩余场次均用分析当下的 BO5 分布）
         import random
-        NUM_SIMS = 10_000_000
+        NUM_SIMS = num_sims
+        inv_sims = 1.0 / NUM_SIMS
 
-        # 缓存比分分布（按胜率取整，避免重复计算）
-        outcome_cache = {}
-
-        def get_outcomes_cached(p):
-            key = round(p, 2)
-            if key not in outcome_cache:
-                outcome_cache[key] = get_match_outcomes(key)
-            return outcome_cache[key]
-
-        for _ in range(NUM_SIMS):
-            sim = {}
-            for g in groups:
-                sim[g] = [{"战队": t["战队"], "积分": t["积分"], "净胜分": t["净胜分"]}
-                           for t in current[g]]
-
+        # 按组预编译下标与累积概率，避免内循环重复查字典
+        for g in groups:
+            g_teams = [t["战队"] for t in current[g]]
+            idx_map = {name: i for i, name in enumerate(g_teams)}
+            base_pts = [t["积分"] for t in current[g]]
+            base_net = [t["净胜分"] for t in current[g]]
+            g_matches = []
             for m in match_list:
-                # 固定使用分析当下的赛前胜率
-                p = m["elo_prob"]
-                outcomes = get_outcomes_cached(p)
+                if m["group"] != g:
+                    continue
+                cum_list = []
+                c = 0.0
+                for o in m["outcomes"]:
+                    c += o["prob"]
+                    cum_list.append((c, o["home_net"], o["away_net"]))
+                g_matches.append((idx_map[m["home"]], idx_map[m["away"]], cum_list))
 
-                r = random.random()
-                cum = 0
-                chosen = outcomes[-1]
-                for o in outcomes:
-                    cum += o["prob"]
-                    if r < cum:
-                        chosen = o
-                        break
+            n_t = len(g_teams)
+            g_h2h = h2h[g]
+            g_order = rank_order[g]
+            rand = random.random
+            rank_counts = [[0] * n_t for _ in range(n_t)]
 
-                # 更新积分/净胜分
-                for t in sim[m["group"]]:
-                    if t["战队"] == m["home"]:
-                        t["净胜分"] += chosen["home_net"]
-                        if chosen["home_net"] > 0:
-                            t["积分"] += 1
-                    elif t["战队"] == m["away"]:
-                        t["净胜分"] += chosen["away_net"]
-                        if chosen["away_net"] > 0:
-                            t["积分"] += 1
+            for _ in range(NUM_SIMS):
+                pts = base_pts.copy()
+                net = base_net.copy()
+                sim_h2h = {}
+                for hi, ai, cum_list in g_matches:
+                    rv = rand()
+                    for c_prob, h_net, a_net in cum_list:
+                        if rv < c_prob:
+                            net[hi] += h_net
+                            net[ai] += a_net
+                            if h_net > 0:
+                                pts[hi] += 1
+                                sim_h2h[(hi, ai)] = sim_h2h.get((hi, ai), 0) + 1
+                            else:
+                                pts[ai] += 1
+                                sim_h2h[(ai, hi)] = sim_h2h.get((ai, hi), 0) + 1
+                            break
 
-            for g in groups:
-                ranked = apply_h2h_tiebreaker(sim[g], h2h[g], rank_order[g])
-                record_ranks(ranked, rank_probs, promo_counts, g, 1.0 / NUM_SIMS, promo_rules)
+                # 按积分 → 净胜分排序，并列时比两两胜负（历史+本轮模拟）
+                order_idx = sorted(range(n_t), key=lambda i: (-pts[i], -net[i]))
+                i = 0
+                while i < n_t:
+                    j = i + 1
+                    while j < n_t and pts[order_idx[j]] == pts[order_idx[i]] and net[order_idx[j]] == net[order_idx[i]]:
+                        j += 1
+                    if j - i == 2:
+                        a, b = order_idx[i], order_idx[i + 1]
+                        na, nb = g_teams[a], g_teams[b]
+                        aw = g_h2h.get((na, nb), 0) + sim_h2h.get((a, b), 0)
+                        bw = g_h2h.get((nb, na), 0) + sim_h2h.get((b, a), 0)
+                        if bw > aw:
+                            order_idx[i], order_idx[i + 1] = b, a
+                    elif j - i > 2:
+                        block = order_idx[i:j]
+                        within = {a: sum(g_h2h.get((g_teams[a], g_teams[b]), 0) + sim_h2h.get((a, b), 0)
+                                         for b in block if b != a) for a in block}
+                        block.sort(key=lambda a: (-within[a], -net[a], g_order.get(g_teams[a], 99)))
+                        order_idx[i:j] = block
+                    i = j
+
+                for rk, ti in enumerate(order_idx):
+                    rank_counts[ti][rk] += 1
+
+            for ti, name in enumerate(g_teams):
+                for rk in range(n_t):
+                    prob = rank_counts[ti][rk] * inv_sims
+                    if prob > 0:
+                        rank_probs[name][rk + 1] += prob
+                        status = promo_rules[g].get(rk + 1)
+                        if status:
+                            promo_counts[g][name][status] += prob
 
     elapsed = time.time() - start
     print(f"完成! 耗时{elapsed:.3f}秒")
@@ -328,11 +356,11 @@ def main():
     report = []
     r = report.append
 
-    r(f"# KPL 2026夏季赛 {data['阶段']} - 排名预测与晋级量化分析")
+    r(f"# {event_name} {stage} - 排名预测与晋级量化分析")
     r(f"")
     r(f"**数据日期**: {data['数据日期']}  ")
     r(f"**报告日期**: {date.today().isoformat()}  ")
-    r(f"**计算方法**: 动态ELO（逐局得分率；基线含爆冷连击放大，模拟中固定当前ELO） + {method_name}  ")
+    r(f"**计算方法**: 动态ELO（v4 Map-ELO + Beta-Binomial 负二项解析模型，模拟中固定当前ELO） + {method_name}  ")
     r(f"**剩余比赛**: {len(match_list)}场  ")
     r(f"")
 
@@ -353,7 +381,7 @@ def main():
     else:
         r(f"> 较上次输出：本次没有可对比的历史快照（首次分析或快照已清空）  ")
     r(f"")
-    r(f"> ELO公式: 1500 + (胜率-0.5)×600 + 净胜分×20 + 组别加成(S:+100, A:0, B:-100)")
+    r(f"> 动态ELO：起点 1500 + 组别加成(S:+100, A:0, B:-100, 第一轮分组:0)，按赛程逐场结算小局得分偏差")
     r(f"")
 
     # ---- 剩余赛程预测 ----
@@ -375,20 +403,22 @@ def main():
     r(f"")
 
     # ---- 各组排名概率 ----
-    for g in groups:
-        r(f"## {'三四五六七八'[groups.index(g)]}、{g} 排名概率")
+    sec_nums = "三四五六七八九十"
+    for idx_g, g in enumerate(groups):
+        sec_label = sec_nums[idx_g] if idx_g < len(sec_nums) else str(idx_g + 3)
+        r(f"## {sec_label}、{g} 排名概率")
         r(f"")
 
-        team_names = [t["战队"] for t in computed[g]]
-        header = "| 战队 | 当前 | " + " | ".join([f"第{n}名" for n in range(1, 7)]) + " |"
-        sep = "|------|------" + "|------" * 6 + "|"
+        team_count = len(computed[g])
+        header = "| 战队 | 当前 | " + " | ".join([f"第{n}名" for n in range(1, team_count + 1)]) + " |"
+        sep = "|------|------" + "|------" * team_count + "|"
         r(header)
         r(sep)
 
         for t in computed[g]:
             name = t["战队"]
             rank_str = f"第{t['排名']}名"
-            probs = [rank_probs[name][n] * 100 for n in range(1, 7)]
+            probs = [rank_probs[name][n] * 100 for n in range(1, team_count + 1)]
             cells = []
             for p in probs:
                 if p >= 99.95:
@@ -400,172 +430,200 @@ def main():
             r(f"| {name} | {rank_str} | " + " | ".join(cells) + " |")
         r(f"")
 
-    # ---- 晋级分析（动态组别） ----
+    # ---- 晋级分析（支持第一轮/第二轮/第三轮） ----
     r(f"## 七、晋级分析")
     r(f"")
-    if "S组" in groups:
-        r(f"### S组")
-        if promo_rules:
-            r(f"S组规则: **前4名**进胜者组, **后2名**进败者组")
-            r(f"")
-            r(f"| 战队 | 当前排名 | 胜者组(前4) | 败者组(后2) |")
-            r(f"|------|----------|-------------|-------------|")
-            for t in computed["S组"]:
+    if stage_kind == STAGE_REGULAR_R1:
+        r("第一轮规则: 各组 **1-2名** 进第二轮 S组，**3-4名** 进第二轮 A组，**5-6名** 进第二轮 B组")
+        r("")
+        for g in groups:
+            r(f"### {g}")
+            r("")
+            r("| 战队 | 当前排名 | S组(1-2名) | A组(3-4名) | B组(5-6名) |")
+            r("|------|----------|------------|------------|------------|")
+            for t in computed[g]:
                 name = t["战队"]
-                w = promo_counts["S组"][name]["胜者组"] * 100
-                l = promo_counts["S组"][name]["败者组"] * 100
-                w_s = f"**{w:.2f}%**" if w > 99.95 else f"{w:.2f}%"
-                l_s = f"**{l:.2f}%**" if l > 99.95 else f"{l:.2f}%"
-                r(f"| {name} | 第{t['排名']}名 | {w_s} | {l_s} |")
-        else:
-            r(f"S组规则: **前4名**直接晋级, **后2名**参加卡位赛")
+                ps = promo_counts[g][name]["S组"] * 100
+                pa = promo_counts[g][name]["A组"] * 100
+                pb = promo_counts[g][name]["B组"] * 100
+                r(f"| {name} | 第{t['排名']}名 | {ps:.2f}% | {pa:.2f}% | {pb:.2f}% |")
+            r("")
+    else:
+        if "S组" in groups:
+            r(f"### S组")
+            if stage_kind == STAGE_REGULAR_R3:
+                r(f"S组规则: **前4名**进胜者组, **后2名**进败者组")
+                r(f"")
+                r(f"| 战队 | 当前排名 | 胜者组(前4) | 败者组(后2) |")
+                r(f"|------|----------|-------------|-------------|")
+                for t in computed["S组"]:
+                    name = t["战队"]
+                    w = promo_counts["S组"][name]["胜者组"] * 100
+                    l = promo_counts["S组"][name]["败者组"] * 100
+                    w_s = f"**{w:.2f}%**" if w > 99.95 else f"{w:.2f}%"
+                    l_s = f"**{l:.2f}%**" if l > 99.95 else f"{l:.2f}%"
+                    r(f"| {name} | 第{t['排名']}名 | {w_s} | {l_s} |")
+            else:
+                r(f"S组规则: **前4名**直接晋级, **后2名**参加SA卡位赛")
+                r(f"")
+                r(f"| 战队 | 当前排名 | 直接晋级(前4) | SA卡位赛(后2) |")
+                r(f"|------|----------|---------------|---------------|")
+                for t in computed["S组"]:
+                    name = t["战队"]
+                    adv = promo_counts["S组"][name]["直接晋级"] * 100
+                    sa = promo_counts["S组"][name]["SA卡位赛"] * 100
+                    adv_s = f"**{adv:.2f}%**" if adv > 99.95 else f"{adv:.2f}%"
+                    sa_s = f"**{sa:.2f}%**" if sa > 99.95 else f"{sa:.2f}%"
+                    r(f"| {name} | 第{t['排名']}名 | {adv_s} | {sa_s} |")
             r(f"")
-            r(f"| 战队 | 当前排名 | 直接晋级(前4) | 卡位赛(后2) |")
-            r(f"|------|----------|---------------|-------------|")
-            for t in computed["S组"]:
-                name = t["战队"]
-                adv = promo_counts["S组"][name]["直接晋级"] * 100
-                sa = promo_counts["S组"][name]["SA卡位赛"] * 100
-                adv_s = f"**{adv:.2f}%**" if adv > 99.95 else f"{adv:.2f}%"
-                sa_s = f"**{sa:.2f}%**" if sa > 99.95 else f"{sa:.2f}%"
-                r(f"| {name} | 第{t['排名']}名 | {adv_s} | {sa_s} |")
-        r(f"")
 
-    if "A组" in groups:
-        r(f"### A组")
-        if promo_rules:
-            r(f"A组规则: **前4名**进败者组, **后2名**淘汰")
+        if "A组" in groups:
+            r(f"### A组")
+            if stage_kind == STAGE_REGULAR_R3:
+                r(f"A组规则: **前4名**进败者组, **后2名**淘汰")
+                r(f"")
+                r(f"| 战队 | 当前排名 | 败者组(前4) | 淘汰(后2) |")
+                r(f"|------|----------|-------------|-----------|")
+                for t in computed["A组"]:
+                    name = t["战队"]
+                    lb = promo_counts["A组"][name]["败者组"] * 100
+                    elim = promo_counts["A组"][name]["淘汰"] * 100
+                    r(f"| {name} | 第{t['排名']}名 | {lb:.2f}% | {elim:.2f}% |")
+            else:
+                r(f"A组规则: **A1/A2**参加SA卡位赛, **A3/A4**留在A组, **A5/A6**参加AB卡位赛")
+                r(f"")
+                r(f"| 战队 | 当前排名 | SA卡位赛(A1/A2) | 留在A组(A3/A4) | AB卡位赛(A5/A6) |")
+                r(f"|------|----------|-----------------|----------------|-----------------|")
+                for t in computed["A组"]:
+                    name = t["战队"]
+                    sa = promo_counts["A组"][name]["SA卡位赛"] * 100
+                    stay = promo_counts["A组"][name]["留在A组"] * 100
+                    ab = promo_counts["A组"][name]["AB卡位赛"] * 100
+                    r(f"| {name} | 第{t['排名']}名 | {sa:.2f}% | {stay:.2f}% | {ab:.2f}% |")
             r(f"")
-            r(f"| 战队 | 当前排名 | 败者组(前4) | 淘汰(后2) |")
-            r(f"|------|----------|-------------|-----------|")
-            for t in computed["A组"]:
-                name = t["战队"]
-                lb = promo_counts["A组"][name]["败者组"] * 100
-                elim = promo_counts["A组"][name]["淘汰"] * 100
-                r(f"| {name} | 第{t['排名']}名 | {lb:.2f}% | {elim:.2f}% |")
-        else:
-            r(f"A组规则: **前4名**直接晋级, **后2名**淘汰")
-            r(f"")
-            r(f"| 战队 | 当前排名 | 直接晋级(前4) | 淘汰(后2) |")
-            r(f"|------|----------|---------------|-----------|")
-            for t in computed["A组"]:
-                name = t["战队"]
-                adv = promo_counts["A组"][name]["直接晋级"] * 100
-                elim = promo_counts["A组"][name]["直接淘汰"] * 100
-                r(f"| {name} | 第{t['排名']}名 | {adv:.2f}% | {elim:.2f}% |")
-        r(f"")
 
-    if "B组" in groups:
-        r(f"### B组")
-        r(f"B组规则: **B1/B2**参加卡位赛, **B3-B6**直接淘汰")
-        r(f"")
-        r(f"| 战队 | 当前排名 | 卡位赛(B1/B2) | 直接淘汰(B3-B6) |")
-        r(f"|------|----------|---------------|-----------------|")
-        for t in computed["B组"]:
-            name = t["战队"]
-            ab = promo_counts["B组"][name]["AB卡位赛"] * 100
-            elim = promo_counts["B组"][name]["直接淘汰"] * 100
-            r(f"| {name} | 第{t['排名']}名 | {ab:.2f}% | {elim:.2f}% |")
-        r(f"")
+        if "B组" in groups:
+            r(f"### B组")
+            r(f"B组规则: **B1/B2**参加AB卡位赛, **B3-B6**直接淘汰")
+            r(f"")
+            r(f"| 战队 | 当前排名 | AB卡位赛(B1/B2) | 直接淘汰(B3-B6) |")
+            r(f"|------|----------|-----------------|-----------------|")
+            for t in computed["B组"]:
+                name = t["战队"]
+                ab = promo_counts["B组"][name]["AB卡位赛"] * 100
+                elim = promo_counts["B组"][name]["直接淘汰"] * 100
+                r(f"| {name} | 第{t['排名']}名 | {ab:.2f}% | {elim:.2f}% |")
+            r(f"")
 
     # ---- 关键结论 ----
     r(f"## 十、关键结论")
     r(f"")
 
-    if "S组" in groups:
-        r(f"### S组")
-        if promo_rules:
-            s_sorted = sorted(computed["S组"],
-                              key=lambda t: -promo_counts["S组"][t["战队"]]["胜者组"])
-            for t in s_sorted:
+    if stage_kind == STAGE_REGULAR_R1:
+        for g in groups:
+            r(f"### {g}")
+            for t in computed[g]:
                 name = t["战队"]
-                w = promo_counts["S组"][name]["胜者组"] * 100
-                if w >= 99.99:
-                    status = "锁定胜者组"
-                elif w > 99:
-                    status = "极大概率胜者组"
-                elif w > 80:
-                    status = "大概率胜者组"
-                elif w > 50:
-                    status = "有望胜者组"
-                elif w > 20:
-                    status = "有胜者组可能"
-                else:
-                    status = "大概率败者组"
-                r(f"- **{name}**: 胜者组 {w:.2f}% ({status})")
-        else:
-            s_sorted = sorted(computed["S组"],
-                              key=lambda t: -promo_counts["S组"][t["战队"]]["直接晋级"])
-            for t in s_sorted:
-                name = t["战队"]
-                adv = promo_counts["S组"][name]["直接晋级"] * 100
-                if adv >= 99.99:
-                    status = "锁定晋级"
-                elif adv > 99:
-                    status = "极大概率晋级"
-                elif adv > 80:
-                    status = "大概率晋级"
-                elif adv > 50:
-                    status = "有望晋级"
-                elif adv > 20:
-                    status = "有晋级可能"
-                else:
-                    status = "大概率卡位赛"
-                r(f"- **{name}**: 直接晋级 {adv:.2f}% ({status})")
-        r(f"")
+                ps = promo_counts[g][name]["S组"] * 100
+                pa = promo_counts[g][name]["A组"] * 100
+                pb = promo_counts[g][name]["B组"] * 100
+                best = max({"S组": ps, "A组": pa, "B组": pb}.items(), key=lambda x: x[1])[0]
+                r(f"- **{name}**: S组 {ps:.1f}% | A组 {pa:.1f}% | B组 {pb:.1f}% → 最可能: {best}")
+            r("")
+    else:
+        if "S组" in groups:
+            r(f"### S组")
+            if stage_kind == STAGE_REGULAR_R3:
+                s_sorted = sorted(computed["S组"],
+                                  key=lambda t: -promo_counts["S组"][t["战队"]]["胜者组"])
+                for t in s_sorted:
+                    name = t["战队"]
+                    w = promo_counts["S组"][name]["胜者组"] * 100
+                    if w >= 99.99:
+                        status = "锁定胜者组"
+                    elif w > 99:
+                        status = "极大概率胜者组"
+                    elif w > 80:
+                        status = "大概率胜者组"
+                    elif w > 50:
+                        status = "有望胜者组"
+                    elif w > 20:
+                        status = "有胜者组可能"
+                    else:
+                        status = "大概率败者组"
+                    r(f"- **{name}**: 胜者组 {w:.2f}% ({status})")
+            else:
+                s_sorted = sorted(computed["S组"],
+                                  key=lambda t: -promo_counts["S组"][t["战队"]]["直接晋级"])
+                for t in s_sorted:
+                    name = t["战队"]
+                    adv = promo_counts["S组"][name]["直接晋级"] * 100
+                    if adv >= 99.99:
+                        status = "锁定晋级"
+                    elif adv > 99:
+                        status = "极大概率晋级"
+                    elif adv > 80:
+                        status = "大概率晋级"
+                    elif adv > 50:
+                        status = "有望晋级"
+                    elif adv > 20:
+                        status = "有晋级可能"
+                    else:
+                        status = "大概率卡位赛"
+                    r(f"- **{name}**: 直接晋级 {adv:.2f}% ({status})")
+            r(f"")
 
-    if "A组" in groups:
-        r(f"### A组")
-        if promo_rules:
-            for t in computed["A组"]:
+        if "A组" in groups:
+            r(f"### A组")
+            if stage_kind == STAGE_REGULAR_R3:
+                for t in computed["A组"]:
+                    name = t["战队"]
+                    lb = promo_counts["A组"][name].get("败者组", 0) * 100
+                    elim = promo_counts["A组"][name].get("淘汰", 0) * 100
+                    if lb >= 99.99:
+                        status = "锁定败者组"
+                    elif elim >= 99.99:
+                        status = "锁定淘汰"
+                    elif lb > 99:
+                        status = "极大概率败者组"
+                    elif elim > 99:
+                        status = "极大概率淘汰"
+                    else:
+                        status = f"败者组{lb:.0f}%"
+                    r(f"- **{name}**: 败者组 {lb:.1f}% | 淘汰 {elim:.1f}% ({status})")
+            else:
+                for t in computed["A组"]:
+                    name = t["战队"]
+                    sa = promo_counts["A组"][name]["SA卡位赛"] * 100
+                    stay = promo_counts["A组"][name]["留在A组"] * 100
+                    ab = promo_counts["A组"][name]["AB卡位赛"] * 100
+                    outcomes = {"SA卡位赛": sa, "留在A组": stay, "AB卡位赛": ab}
+                    best = max(outcomes, key=outcomes.get)
+                    r(f"- **{name}**: SA卡位赛{sa:.1f}% | 留在A组{stay:.1f}% | AB卡位赛{ab:.1f}% → 最可能: {best}")
+            r(f"")
+
+        if "B组" in groups:
+            r(f"### B组")
+            for t in computed["B组"]:
                 name = t["战队"]
-                lb = promo_counts["A组"][name].get("败者组", 0) * 100
-                elim = promo_counts["A组"][name].get("淘汰", 0) * 100
-                if lb >= 99.99:
-                    status = "锁定败者组"
-                elif elim >= 99.99:
-                    status = "锁定淘汰"
-                elif lb > 99:
-                    status = "极大概率败者组"
+                ab = promo_counts["B组"][name]["AB卡位赛"] * 100
+                elim = promo_counts["B组"][name]["直接淘汰"] * 100
+                if elim >= 99.99:
+                    status = "已锁定淘汰"
                 elif elim > 99:
                     status = "极大概率淘汰"
+                elif elim > 80:
+                    status = "大概率淘汰"
+                elif ab > 80:
+                    status = "大概率晋级卡位赛"
                 else:
-                    status = f"败者组{lb:.0f}%"
-                r(f"- **{name}**: 败者组 {lb:.1f}% | 淘汰 {elim:.1f}% ({status})")
-        else:
-            for t in computed["A组"]:
-                name = t["战队"]
-                sa = promo_counts["A组"][name]["SA卡位赛"] * 100
-                stay = promo_counts["A组"][name]["留在A组"] * 100
-                ab = promo_counts["A组"][name]["AB卡位赛"] * 100
-                outcomes = {"SA卡位赛": sa, "留在A组": stay, "AB卡位赛": ab}
-                best = max(outcomes, key=outcomes.get)
-                r(f"- **{name}**: SA卡位赛{sa:.1f}% | 留在A组{stay:.1f}% | AB卡位赛{ab:.1f}% → 最可能: {best}")
-        r(f"")
-
-    if "B组" in groups:
-        r(f"### B组")
-        for t in computed["B组"]:
-            name = t["战队"]
-            ab = promo_counts["B组"][name]["AB卡位赛"] * 100
-            elim = promo_counts["B组"][name]["直接淘汰"] * 100
-            if elim >= 99.99:
-                status = "已锁定淘汰"
-            elif elim > 99:
-                status = "极大概率淘汰"
-            elif elim > 80:
-                status = "大概率淘汰"
-            elif ab > 80:
-                status = "大概率晋级卡位赛"
-            else:
-                status = "形势不明"
-            r(f"- **{name}**: AB卡位赛{ab:.1f}% | 直接淘汰{elim:.1f}% ({status})")
-        r(f"")
+                    status = "形势不明"
+                r(f"- **{name}**: AB卡位赛{ab:.1f}% | 直接淘汰{elim:.1f}% ({status})")
+            r(f"")
 
     r(f"---")
-    r(f"*动态ELO：继承上一阶段ELO；每场变化 = 32×(实际小局胜数 − 总局数×预期小局胜率)，"
-      f"预期小局胜率按'极限x:1'夹紧；爆冷（赛前胜率≥0.65 的优势方输球）连击达 3 次起放大，"
-      f"连击仅同一赛事内累计*")
+    r(f"*动态ELO（v4）：自 2024 春季赛起按四大核心赛事跨届软重置累计（默认 λ=0.75，KPL 回归 1500 / K甲及临时席位回归 1400）；"
+      f"按 Map-ELO + Beta-Binomial（ρ=0.05）解析导出 BO5 比分分布，每场以大场胜负 + √N 归一化小局偏差混合结算*")
     r(f"*蒙特卡洛模拟固定使用分析当下的 ELO，不随模拟路径演化*")
     r(f"*{method_name}*")
 

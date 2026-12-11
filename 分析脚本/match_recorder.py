@@ -127,10 +127,14 @@ class Match录入工具:
             return
 
         import urllib.request
-        # 根据赛事名自动选择leagueId
+        # 根据赛事名自动选择leagueId（支持春季赛/挑战者杯/夏季赛/年度总决赛）
         competition = self.data.get("赛事", "")
-        if "年度总决赛" in competition:
+        if "年度总决赛" in competition or "年总" in competition:
             default_lid = "20260004"
+        elif "挑战者杯" in competition or "挑杯" in competition:
+            default_lid = "5"
+        elif "春季赛" in competition:
+            default_lid = "1"
         else:
             default_lid = "6"  # 夏季赛
 

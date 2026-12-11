@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """
-KPL赛程同步工具 - 从 kplll.online API 拉取比赛数据生成JSON
-用法: python 分析脚本/sync_matches.py [阶段名]
+KPL赛程同步工具 - 从 kplll.online API 拉取比赛数据生成JSON（支持全年四大赛事）
+用法: python 分析脚本/sync_matches.py [阶段名] [--event 赛事名] [--league-id ID]
 示例: python 分析脚本/sync_matches.py "常规赛第三轮"
-       python 分析脚本/sync_matches.py "SA卡位赛"
+      python 分析脚本/sync_matches.py "单败淘汰赛" --event "2026王者荣耀挑战者杯"
+      python 分析脚本/sync_matches.py "常规赛第一轮" --event "KPL 2026春季赛"
 """
 
+import argparse
 import sys
 import json
 import urllib.request
 from pathlib import Path
-from datetime import date
 
 if sys.platform == 'win32':
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -18,72 +19,57 @@ if sys.platform == 'win32':
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
 DATA_DIR = PROJECT_DIR / "数据"
-API_URL = "https://kplll.online/api/matches?leagueId=6"
+sys.path.insert(0, str(SCRIPT_DIR))
 
-STAGES = ["常规赛第一轮", "常规赛第二轮", "常规赛第三轮", "SA卡位赛", "AB卡位赛", "季后赛"]
+from season_rules import (  # noqa: E402
+    DEFAULT_LEAGUE_IDS,
+    build_stage_template,
+    identify_event_type,
+)
 
-# 阶段默认规则
-STAGE_RULES = {
-    "常规赛第二轮": {
-        "赛制说明": {
-            "常规赛": "组内单循环BO5，积分排名",
-            "卡位赛规则": {
-                "SA卡位赛": "A组前2名 vs S组后2名（S5 vs A2, S6 vs A1）",
-                "AB卡位赛": "A组后2名 vs B组前2名（A5 vs B2, A6 vs B1）",
-                "B组淘汰": "B组3-6名直接淘汰，无缘卡位赛"
-            }
-        },
-        "S组": {"队伍": [], "晋级规则": "前4名直接晋级第三轮S组"},
-        "A组": {"队伍": [], "晋级规则": "前2名SA卡位赛，3-4名留A组，后2名AB卡位赛"},
-        "B组": {"队伍": [], "晋级规则": "前2名参加AB卡位赛，3-6名直接淘汰"},
-    },
-    "常规赛第三轮": {
-        "赛制说明": {
-            "常规赛": "组内单循环BO5，积分排名",
-            "第三轮规则": {
-                "S组前4名": "进入季后赛胜者组",
-                "S组后2名_A组前4名": "进入季后赛败者组",
-                "A组后2名": "直接淘汰"
-            }
-        },
-        "S组": {"队伍": [], "晋级规则": "前4名进入季后赛胜者组，后2名进入败者组"},
-        "A组": {"队伍": [], "晋级规则": "前4名进入季后赛败者组，后2名直接淘汰"},
-    },
-}
+API_BASE_URL = "https://kplll.online/api/matches?leagueId={league_id}"
+DEFAULT_EVENT = "KPL 2026夏季赛"
+
+STAGES = [
+    "常规赛第一轮", "常规赛第二轮", "卡位赛", "SA卡位赛", "AB卡位赛",
+    "常规赛第三轮", "季后赛",
+    "单败淘汰赛", "双败淘汰赛",
+    "擂台赛", "突围赛", "淘汰赛",
+]
 
 
-def fetch_api():
-    """从API获取比赛数据"""
-    req = urllib.request.Request(API_URL, headers={'User-Agent': 'Mozilla/5.0'})
+def fetch_api(league_id: str):
+    """从API获取指定赛事的比赛数据"""
+    url = API_BASE_URL.format(league_id=league_id)
+    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
     with urllib.request.urlopen(req, timeout=15) as resp:
         return json.loads(resp.read().decode('utf-8'))['data']
 
 
-def build_template(stage):
-    """按阶段生成JSON模板"""
-    template = {
-        "赛事": "KPL 2026夏季赛",
-        "阶段": stage,
-        "数据日期": str(date.today()),
-        "赛制说明": {},
-        "剩余赛程": [],
-        "历史比赛结果": []
-    }
-    if stage in STAGE_RULES:
-        template.update(STAGE_RULES[stage])
-    return template
+def build_template(stage: str, event_name: str = DEFAULT_EVENT):
+    """按赛事与阶段生成标准JSON模板（统一委托 season_rules）"""
+    return build_stage_template(event_name, stage)
 
 
 def main():
-    stage = sys.argv[1] if len(sys.argv) > 1 else None
+    parser = argparse.ArgumentParser(description="KPL赛程同步工具（支持春季赛/挑战者杯/夏季赛/年度总决赛）")
+    parser.add_argument("stage", nargs="?", help="阶段名（如 常规赛第一轮 / 卡位赛 / 单败淘汰赛 / 擂台赛）")
+    parser.add_argument("--event", default=DEFAULT_EVENT, help="赛事名称（默认 KPL 2026夏季赛）")
+    parser.add_argument("--league-id", default=None, help="覆盖 kplll.online leagueId")
+    args = parser.parse_args()
+
+    stage = args.stage
+    event_name = args.event
+    event_type = identify_event_type(event_name)
+    league_id = args.league_id or DEFAULT_LEAGUE_IDS.get(event_type, "6")
 
     print("=" * 60)
-    print("KPL赛程同步 - kplll.online")
+    print(f"KPL赛程同步 - {event_name} (leagueId={league_id})")
     print("=" * 60)
 
     # 获取API数据
     print("获取API数据...")
-    api_data = fetch_api()
+    api_data = fetch_api(league_id)
 
     # 列出所有阶段
     stages = {}
@@ -111,7 +97,7 @@ def main():
     print(f"\n同步 {stage} ({len(matches)}场)")
 
     # 构建JSON
-    result = build_template(stage)
+    result = build_template(stage, event_name)
 
     # 队伍名单 + 组别映射
     team_group = {}
@@ -189,7 +175,8 @@ def main():
     result['历史比赛结果'] = history
 
     # 保存
-    fname = f"KPL_2026夏季赛_{stage}.json"
+    safe_event = event_name.replace(" ", "_")
+    fname = f"{safe_event}_{stage}.json"
     out_file = DATA_DIR / fname
     with open(out_file, 'w', encoding='utf-8') as f:
         json.dump(result, f, ensure_ascii=False, indent=2)

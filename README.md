@@ -55,6 +55,8 @@ python 分析脚本/sync_matches.py "常规赛第三轮"
 ```
 KPL Pridict/
 ├── 启动录入工具.bat                 # 双击启动录入工具（UTF-8编码）
+├── 启动阶段分析.bat                 # 双击启动极简阶段分析工具
+├── 启动看板.bat                     # 双击启动本地 Web 数据看板（积分榜/多队ELO折线/对阵图/预测器/报告中心）
 ├── 启动爆冷阈值工具.bat             # 双击启动爆冷阈值调节工具（只读）
 ├── AGENTS.md                        # Codex项目指引
 ├── 源数据/                          # 赛程截图等原始资料
@@ -76,6 +78,7 @@ KPL Pridict/
 │   ├── quantitative_analysis.py     # 常规赛（春/夏季赛一二三轮）：ELO+全排列/蒙特卡洛排名概率
 │   ├── upset_threshold_tool.py      # 爆冷阈值/连击口径调节工具（tkinter，只读）
 │   ├── kpl_analyze.py               # 增量分析入口（自动识别全年四大赛事并分派到下方引擎）
+│   ├── dashboard_server.py          # 本地 Web 数据看板服务（仅标准库，前端位于 分析脚本/web/）
 │   ├── playoff_report.py            # 季后赛（春/夏通用 10 队）双败淘汰模拟
 │   ├── playoff_prediction.py        # 季后赛逐场比分+待定对阵概率
 │   ├── finals_prediction.py         # 年度总决赛擂台赛预测（含突围赛与加赛规则）

@@ -341,8 +341,16 @@ def identify_stage_kind(event_name: str, stage_name: str,
     if "第二轮" in stage or "第二阶段" in stage:
         return STAGE_REGULAR_R2
 
-    # 兜底：若 JSON 含 一组/二组/三组 或 Group 1/2/3 则按第一轮处理
+    # 兜底：结合 JSON 结构特征自动嗅探，避免阶段命名不规范时误判
     if data:
+        if "双败淘汰赛" in data:
+            return STAGE_CHALLENGER_DOUBLE
+        if "单败淘汰赛" in data:
+            return STAGE_CHALLENGER_SINGLE
+        if "大师组" in data or "精英组" in data or "突围赛" in data:
+            return STAGE_FINALS_ARENA
+        if "淘汰赛" in data and "胜者组" not in data:
+            return STAGE_FINALS_KNOCKOUT
         if any(k in data for k in ("一组", "二组", "三组", "Group 1", "Group 2", "Group 3")):
             return STAGE_REGULAR_R1
         if "卡位赛" in data or "SA卡位赛" in data or "AB卡位赛" in data:

@@ -260,6 +260,56 @@ class TestDataLoaderAndRealRegression(unittest.TestCase):
         self.assertEqual(len(lb1), 4)
         self.assertEqual(len(lb2), 2)
 
+    def test_kpl_analyze_inspect_all_stages_and_validation(self):
+        from kpl_analyze import inspect_stage_file
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. 季后赛应自动联动 2 个引擎（双败概率 + 逐场比分）
+            po = build_stage_template("KPL 2027春季赛", "季后赛")
+            po["胜者组"]["队伍"] = ["A", "B", "C", "D"]
+            po["败者组"]["队伍"] = ["E", "F", "G", "H", "I", "J"]
+            po_p = root / "po.json"
+            po_p.write_text(json.dumps(po, ensure_ascii=False), encoding="utf-8")
+            po_info = inspect_stage_file(po_p)
+            self.assertEqual(po_info["stage_kind"], STAGE_PLAYOFF)
+            self.assertEqual(len(po_info["engines"]), 2)
+            self.assertEqual(po_info["errors"], [])
+
+            # 2. 阶段名留空但含 大师组/精英组 → 结构嗅探识别为年总擂台赛
+            fa = {"赛事": "自定义赛事", "阶段": "", "大师组": {"队伍": ["A"]}, "精英组": {"队伍": ["B"]}, "历史比赛结果": [], "剩余赛程": []}
+            fa_p = root / "fa.json"
+            fa_p.write_text(json.dumps(fa, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(inspect_stage_file(fa_p)["stage_kind"], STAGE_FINALS_ARENA)
+
+            # 3. 非法比分格式应被前置体检拦截
+            bad = build_stage_template("KPL 2027春季赛", "常规赛第一轮")
+            bad["一组"]["队伍"] = ["A", "B"]
+            bad["历史比赛结果"] = [{"日期": "2027-01-15", "队伍1": "A", "队伍2": "B", "比分": "3-1"}]
+            bad_p = root / "bad.json"
+            bad_p.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+            self.assertTrue(len(inspect_stage_file(bad_p)["errors"]) > 0)
+
+    def test_dashboard_backend_payloads(self):
+        from dashboard_server import (
+            compute_elo_history_payload,
+            compute_head_to_head_predict,
+            compute_stage_detail_payload,
+            list_all_stages,
+            list_reports,
+        )
+        stages = list_all_stages()
+        self.assertGreaterEqual(len(stages), 13)
+        detail = compute_stage_detail_payload(stages[0]["id"])
+        self.assertIn("standings", detail)
+        self.assertIn("matches", detail)
+        elo_hist = compute_elo_history_payload()
+        self.assertGreaterEqual(elo_hist["total_matches"], 1127)
+        self.assertIn("当前 Top 5", elo_hist["presets"])
+        pred = compute_head_to_head_predict("北京JDG", "北京WB", 7)
+        self.assertAlmostEqual(pred["series_prob_a"] + pred["series_prob_b"], 100.0, places=1)
+        self.assertEqual(len(pred["outcomes"]), 8)
+        self.assertIsInstance(list_reports(), list)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

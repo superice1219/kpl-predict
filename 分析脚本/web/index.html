@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KPL 赛事数据看板 · ELO v4</title>
+  <link rel="stylesheet" href="./assets/styles.css" />
+</head>
+<body>
+  <!-- 顶部导航 -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-badge">KPL</span>
+        <div class="brand-text">
+          <div class="brand-title">赛事预测看板</div>
+          <div class="brand-sub">Map-ELO v4 · 2024–2027</div>
+        </div>
+      </div>
+
+      <nav class="tabs" id="main-tabs" role="tablist">
+        <button class="tab active" data-tab="standings">实时积分榜</button>
+        <button class="tab" data-tab="elo">ELO 折线对比</button>
+        <button class="tab" data-tab="bracket">对阵图与赛程</button>
+        <button class="tab" data-tab="predictor">两队比分预测</button>
+        <button class="tab" data-tab="reports">报告中心</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <select id="global-stage-select" class="stage-select" title="切换赛事阶段"></select>
+        <button id="btn-refresh" class="icon-btn" title="刷新最新数据">↻ 刷新</button>
+        <button id="btn-theme" class="icon-btn" title="切换浅色 / 暗夜主题">☀</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 阶段摘要条（积分榜 / 对阵图共享） -->
+    <section id="stage-banner" class="stage-banner">
+      <div class="banner-left">
+        <span id="banner-tag" class="pill pill-gold">加载中</span>
+        <h1 id="banner-title" class="banner-title">正在读取赛事数据...</h1>
+        <span id="banner-desc" class="banner-desc"></span>
+      </div>
+      <div class="banner-stats">
+        <div class="stat-chip"><span class="stat-k">已完赛</span><strong id="banner-done" class="mono">-</strong></div>
+        <div class="stat-chip"><span class="stat-k">剩余</span><strong id="banner-rem" class="mono">-</strong></div>
+        <div class="stat-chip"><span class="stat-k">默认赛制</span><strong id="banner-bo" class="mono">-</strong></div>
+      </div>
+    </section>
+
+    <!-- 1. 实时积分榜 -->
+    <section id="view-standings" class="view active">
+      <div id="standings-grid" class="standings-grid"></div>
+    </section>
+
+    <!-- 2. ELO 折线对比 -->
+    <section id="view-elo" class="view">
+      <div class="card elo-controls">
+        <div class="elo-toolbar">
+          <div class="seg-group" id="elo-mode-group">
+            <button class="seg active" data-mode="date">按日期逐场</button>
+            <button class="seg" data-mode="event">按届末走势</button>
+          </div>
+          <div class="seg-group" id="elo-year-group">
+            <button class="seg active" data-year="all">全部</button>
+            <button class="seg" data-year="2024">2024</button>
+            <button class="seg" data-year="2025">2025</button>
+            <button class="seg" data-year="2026">2026</button>
+            <button class="seg" data-year="2027">2027</button>
+          </div>
+          <div class="elo-presets" id="elo-presets"></div>
+          <button id="btn-clear-teams" class="btn-ghost">清空已选</button>
+        </div>
+
+        <div class="elo-picker-bar">
+          <input id="team-search" type="text" class="search-input" placeholder="搜索战队名（点击多选叠加对比）..." />
+          <div id="team-pills" class="team-pills"></div>
+        </div>
+      </div>
+
+      <div class="card elo-chart-card">
+        <div class="elo-chart-head">
+          <div id="elo-legend" class="elo-legend"></div>
+          <div id="elo-meta" class="elo-meta mono"></div>
+        </div>
+        <div id="elo-hover-readout" class="hover-readout">
+          移动鼠标或点击折线，实时对比所选战队在对应日期 / 届次的 ELO 与单场战况（空心菱形 = 换届软重置 ×0.75）
+        </div>
+        <div class="chart-scroll">
+          <svg id="elo-svg" class="elo-svg"></svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. 对阵图与赛程 -->
+    <section id="view-bracket" class="view">
+      <div id="bracket-visual-area"></div>
+
+      <div class="card matches-card">
+        <div class="section-head">
+          <h2 class="section-title">赛程与赛果明细</h2>
+          <div class="filter-bar">
+            <div class="seg-group" id="match-status-filter">
+              <button class="seg active" data-status="all">全部</button>
+              <button class="seg" data-status="pending">未开赛</button>
+              <button class="seg" data-status="done">已完赛</button>
+            </div>
+            <select id="match-group-filter" class="mini-select">
+              <option value="all">全部组别</option>
+            </select>
+            <input id="match-team-search" type="text" class="search-input mini-search" placeholder="筛选战队..." />
+          </div>
+        </div>
+        <div id="matches-list" class="matches-grid"></div>
+      </div>
+    </section>
+
+    <!-- 4. 自定义两队比分预测 -->
+    <section id="view-predictor" class="view">
+      <div class="card predictor-card">
+        <div class="predictor-controls">
+          <div class="team-select-box">
+            <label>战队 A</label>
+            <select id="pred-team-a" class="big-select"></select>
+            <div id="pred-elo-a" class="team-elo-sub mono"></div>
+          </div>
+          <div class="vs-mid">
+            <button id="btn-swap-teams" class="swap-btn" title="互换双方">⇄</button>
+            <div class="seg-group bo-group" id="pred-bo-group">
+              <button class="seg" data-bo="1">BO1</button>
+              <button class="seg" data-bo="3">BO3</button>
+              <button class="seg active" data-bo="5">BO5</button>
+              <button class="seg" data-bo="7">BO7</button>
+              <button class="seg" data-bo="9">BO9</button>
+            </div>
+          </div>
+          <div class="team-select-box">
+            <label>战队 B</label>
+            <select id="pred-team-b" class="big-select"></select>
+            <div id="pred-elo-b" class="team-elo-sub mono"></div>
+          </div>
+        </div>
+
+        <div id="pred-result" class="pred-result"></div>
+      </div>
+    </section>
+
+    <!-- 5. 报告中心 -->
+    <section id="view-reports" class="view">
+      <div class="reports-layout">
+        <div class="reports-sidebar">
+          <div class="card run-card">
+            <div class="section-head">
+              <h2 class="section-title">一键阶段分析</h2>
+              <span id="analyze-status-badge" class="pill pill-muted">就绪</span>
+            </div>
+            <p class="muted-text">针对顶部选中的阶段自动检测赛制并生成最新 Markdown 报告。</p>
+            <div class="run-actions">
+              <button id="btn-run-analyze" class="btn-primary">▶ 运行阶段分析并输出报告</button>
+            </div>
+            <pre id="analyze-log" class="log-box">等待执行分析任务...</pre>
+          </div>
+
+          <div class="card report-list-card">
+            <div class="section-head">
+              <h2 class="section-title">已生成报告</h2>
+              <span id="report-count" class="mono muted-text">0 份</span>
+            </div>
+            <div id="report-list" class="report-list"></div>
+          </div>
+        </div>
+
+        <div class="card report-viewer-card">
+          <div class="section-head viewer-head">
+            <div>
+              <h2 id="viewer-title" class="section-title">报告预览</h2>
+              <div id="viewer-meta" class="muted-text mono"></div>
+            </div>
+            <button id="btn-copy-md" class="btn-ghost" disabled>复制 Markdown</button>
+          </div>
+          <article id="report-content" class="markdown-body">
+            <p class="muted-text">点击左侧任意报告即可在线阅读，或点击「运行阶段分析」生成新报告。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="./assets/app.js"></script>
+</body>
+</html>

@@ -13,6 +13,8 @@ KPL Pridict/
 ├── AGENTS.md                        # Codex 项目指引（本文件）
 ├── README.md                        # 使用说明
 ├── 启动录入工具.bat                  # 双击启动录入工具
+├── 启动阶段分析.bat                  # 双击启动极简阶段分析工具
+├── 启动看板.bat                      # 双击启动本地 Web 数据看板（实时积分榜/ELO折线/对阵图/预测器/报告中心）
 ├── 启动爆冷阈值工具.bat              # 双击启动爆冷阈值调节工具（只读）
 ├── 源数据/                          # 赛程截图等原始资料
 ├── 数据/                            # 结构化 JSON 数据（核心，只维护队伍名单+赛果）
@@ -33,6 +35,7 @@ KPL Pridict/
 │   ├── data_loader.py               # 核心：数据加载 + compute_standings + compute_elo_ratings
 │   ├── upset_threshold_tool.py      # 爆冷阈值/连击口径调节工具（tkinter，只读）
 │   ├── kpl_analyze.py               # 增量分析入口（自动检测全年四大赛事各阶段并分派引擎）
+│   ├── dashboard_server.py          # 本地 Web 数据看板服务（仅标准库，前端位于 分析脚本/web/）
 │   ├── quantitative_analysis.py     # 常规赛（春/夏季赛一/二/三轮）：ELO + 全排列/蒙特卡洛排名概率
 │   ├── playoff_report.py            # 季后赛（春/夏季赛通用 10 队）：双败淘汰模拟
 │   ├── playoff_prediction.py        # 季后赛逐场比分 + 待定对阵概率

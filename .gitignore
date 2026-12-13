@@ -14,5 +14,8 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
+# 静态构建产物（GitHub Pages 部署用，不入库）
+dist/
+
 # 临时文件
 *.tmp

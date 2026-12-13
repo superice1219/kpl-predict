@@ -60,14 +60,21 @@
   }
 
   // ====== 主题与 Tab 导航 ======
+  function syncThemeColor(theme) {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#0b101b" : "#f3f6fb");
+  }
+
   function initTheme() {
     const saved = localStorage.getItem("kpl_theme") || "dark";
     document.documentElement.setAttribute("data-theme", saved);
+    syncThemeColor(saved);
     $("#btn-theme").textContent = saved === "dark" ? "☀" : "☾";
     $("#btn-theme").addEventListener("click", () => {
       const cur = document.documentElement.getAttribute("data-theme") || "dark";
       const next = cur === "dark" ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", next);
+      syncThemeColor(next);
       localStorage.setItem("kpl_theme", next);
       $("#btn-theme").textContent = next === "dark" ? "☀" : "☾";
       if (state.activeTab === "elo") renderEloChart();
@@ -339,9 +346,12 @@
       })
       .join("");
 
-    const width = Math.max(svg.clientWidth || 920, 640);
-    const height = 400;
-    const pad = { top: 24, right: 24, bottom: 34, left: 52 };
+    const isMobile = window.innerWidth <= 768;
+    const width = Math.max(svg.clientWidth || (isMobile ? 340 : 920), isMobile ? 310 : 640);
+    const height = isMobile ? 290 : 400;
+    const pad = isMobile
+      ? { top: 18, right: 14, bottom: 30, left: 42 }
+      : { top: 24, right: 24, bottom: 34, left: 52 };
     const plotW = width - pad.left - pad.right;
     const plotH = height - pad.top - pad.bottom;
     svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
@@ -376,10 +386,13 @@
     const yScale = (v) => pad.top + ((yMax - v) / (yMax - yMin)) * plotH;
 
     let grid = buildYGrid(yMin, yMax, yScale, pad, width);
+    const xLabelStep = width < 440 && events.length > 6 ? 2 : 1;
     events.forEach((ev, i) => {
       const x = xScale(i);
       grid += `<line x1="${x}" y1="${pad.top}" x2="${x}" y2="${height - pad.bottom}" stroke="var(--border)" stroke-width="0.8" stroke-dasharray="2 3" opacity="0.55" />`;
-      grid += `<text x="${x}" y="${height - 10}" text-anchor="middle" font-size="12" fill="var(--text-muted)">${esc(ev.label)}</text>`;
+      if (i % xLabelStep === 0 || i === events.length - 1) {
+        grid += `<text x="${x}" y="${height - 10}" text-anchor="middle" font-size="${width < 440 ? 10 : 12}" fill="var(--text-muted)">${esc(ev.label)}</text>`;
+      }
     });
 
     let paths = "";
@@ -407,9 +420,9 @@
 
     const hit = $("#elo-hit");
     const cross = $("#elo-cross");
-    const handle = (evt) => {
+    const handleClientX = (clientX) => {
       const rect = svg.getBoundingClientRect();
-      const mx = (evt.clientX - rect.left) * (width / rect.width);
+      const mx = (clientX - rect.left) * (width / rect.width);
       let bestI = 0, bestD = Infinity;
       events.forEach((_, i) => {
         const dist = Math.abs(xScale(i) - mx);
@@ -427,8 +440,14 @@
         .join(" · ");
       readout.innerHTML = `<strong class="mono">[${esc(ev.label)}]</strong> ${items || "该届暂无数据"}`;
     };
-    hit.addEventListener("mousemove", handle);
-    hit.addEventListener("click", handle);
+    const handleMouse = (evt) => handleClientX(evt.clientX);
+    const handleTouch = (evt) => {
+      if (evt.touches && evt.touches.length) handleClientX(evt.touches[0].clientX);
+    };
+    hit.addEventListener("mousemove", handleMouse);
+    hit.addEventListener("click", handleMouse);
+    hit.addEventListener("touchstart", handleTouch, { passive: true });
+    hit.addEventListener("touchmove", handleTouch, { passive: true });
     hit.addEventListener("mouseleave", () => cross.setAttribute("opacity", "0"));
   }
 
@@ -470,13 +489,18 @@
 
     let grid = buildYGrid(yMin, yMax, yScale, pad, width);
 
-    // 赛事日期竖线与底部年份/届次刻度
+    // 赛事日期竖线与底部年份/届次刻度（窄屏自动抽稀避免文字重叠）
+    let lastLabelX = -Infinity;
+    const minLabelGap = width < 440 ? 44 : 36;
     state.eloData.events.forEach((ev) => {
       const ms = parseDateMs(ev.date);
       if (!Number.isFinite(ms) || ms < minMs || ms > maxMs) return;
       const x = xScale(ms);
       grid += `<line x1="${x.toFixed(1)}" y1="${pad.top}" x2="${x.toFixed(1)}" y2="${height - pad.bottom}" stroke="var(--border)" stroke-width="0.8" stroke-dasharray="3 3" opacity="0.55" />`;
-      grid += `<text x="${x.toFixed(1)}" y="${height - 10}" text-anchor="middle" font-size="11" fill="var(--text-muted)">${esc(ev.label)}</text>`;
+      if (x - lastLabelX >= minLabelGap) {
+        grid += `<text x="${x.toFixed(1)}" y="${height - 10}" text-anchor="middle" font-size="${width < 440 ? 9.5 : 11}" fill="var(--text-muted)">${esc(ev.label)}</text>`;
+        lastLabelX = x;
+      }
     });
 
     let paths = "";
@@ -511,9 +535,9 @@
     const hit = $("#elo-hit");
     const cross = $("#elo-cross");
     const dotsG = $("#elo-active-dots");
-    const handle = (evt) => {
+    const handleClientX = (clientX) => {
       const rect = svg.getBoundingClientRect();
-      const mx = Math.max(pad.left, Math.min(width - pad.right, (evt.clientX - rect.left) * (width / rect.width)));
+      const mx = Math.max(pad.left, Math.min(width - pad.right, (clientX - rect.left) * (width / rect.width)));
       const targetMs = minMs + ((mx - pad.left) / plotW) * spanMs;
       cross.setAttribute("x1", mx);
       cross.setAttribute("x2", mx);
@@ -553,8 +577,14 @@
         readout.innerHTML = `<strong class="mono">${dateStr}</strong> ${listHtml}`;
       }
     };
-    hit.addEventListener("mousemove", handle);
-    hit.addEventListener("click", handle);
+    const handleMouse = (evt) => handleClientX(evt.clientX);
+    const handleTouch = (evt) => {
+      if (evt.touches && evt.touches.length) handleClientX(evt.touches[0].clientX);
+    };
+    hit.addEventListener("mousemove", handleMouse);
+    hit.addEventListener("click", handleMouse);
+    hit.addEventListener("touchstart", handleTouch, { passive: true });
+    hit.addEventListener("touchmove", handleTouch, { passive: true });
     hit.addEventListener("mouseleave", () => {
       cross.setAttribute("opacity", "0");
       dotsG.innerHTML = "";

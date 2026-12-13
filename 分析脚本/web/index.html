@@ -2,7 +2,8 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b101b" />
   <title>KPL 赛事数据看板 · ELO v4</title>
   <link rel="stylesheet" href="./assets/styles.css" />
 </head>
@@ -19,11 +20,11 @@
       </div>
 
       <nav class="tabs" id="main-tabs" role="tablist">
-        <button class="tab active" data-tab="standings">实时积分榜</button>
-        <button class="tab" data-tab="elo">ELO 折线对比</button>
-        <button class="tab" data-tab="bracket">对阵图与赛程</button>
-        <button class="tab" data-tab="predictor">两队比分预测</button>
-        <button class="tab" data-tab="reports">报告中心</button>
+        <button class="tab active" data-tab="standings"><span class="tab-ico" aria-hidden="true">🏆</span><span class="tab-label">实时积分榜</span></button>
+        <button class="tab" data-tab="elo"><span class="tab-ico" aria-hidden="true">📈</span><span class="tab-label">ELO 折线</span></button>
+        <button class="tab" data-tab="bracket"><span class="tab-ico" aria-hidden="true">⚔️</span><span class="tab-label">对阵赛程</span></button>
+        <button class="tab" data-tab="predictor"><span class="tab-ico" aria-hidden="true">🎯</span><span class="tab-label">比分预测</span></button>
+        <button class="tab" data-tab="reports"><span class="tab-ico" aria-hidden="true">📄</span><span class="tab-label">报告中心</span></button>
       </nav>
 
       <div class="topbar-actions">
